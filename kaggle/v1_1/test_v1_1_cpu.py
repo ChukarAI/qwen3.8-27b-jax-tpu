@@ -1,0 +1,335 @@
+"""CPU verification suite for the v1.1 config-driven engine (no TPU, no weights).
+
+Covers:
+  1. Real metadata parsing + TP=8 sharding plan for 27B and 9B.
+  2. Local transformers AutoConfig compatibility with 9B's config.json.
+  3. Exact v1.0 vs v1.1 FP32 equivalence on synthetic tiny weights
+     (prefill logits, decode logits, prefill+decode cache consistency).
+  4. 9B-proportioned tiny hybrid model in fp32 and bf16, tie_word_embeddings
+     pack_params paths, and bf16-vs-fp32 drift.
+
+Run:  python test_v1_1_cpu.py
+"""
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+LATEST = HERE.parent / "latest"
+TMP = Path(tempfile.gettempdir()) / "v1_1_cpu_test"
+CONFIGS = TMP / "configs"
+TMP.mkdir(parents=True, exist_ok=True)
+CONFIGS.mkdir(parents=True, exist_ok=True)
+sys.path.insert(0, str(HERE))
+
+REPORT = []
+
+
+def log(msg):
+    print(msg, flush=True)
+    REPORT.append(msg)
+
+
+def ensure_config(model_id, revision, fname):
+    path = CONFIGS / fname
+    if path.exists():
+        return path
+    import requests
+    url = f"https://huggingface.co/{model_id}/resolve/{revision}/config.json"
+    r = requests.get(url, timeout=40)
+    r.raise_for_status()
+    assert len(r.content) < 10_000, "config larger than 10 KB"
+    path.write_bytes(r.content)
+    return path
+
+
+def tiny_spec():
+    return dict(HID=64, I=128, VOCAB=64, N=4, CHUNK=4, S=8,
+                H_K=2, H_V=4, DK=8, DV=8, Q_H=4, KV_H=2, HD=16, RD=8,
+                CONV_K=4)
+
+
+def tiny_config_dict(spec, q_heads, kv_heads, tie=False):
+    layers = ["linear_attention"] * (spec["N"] - 1) + ["full_attention"]
+    return {"text_config": {
+        "num_hidden_layers": spec["N"], "layer_types": layers,
+        "full_attention_interval": 4,
+        "hidden_size": spec["HID"], "intermediate_size": spec["I"],
+        "vocab_size": spec["VOCAB"], "max_position_embeddings": 4096,
+        "rms_norm_eps": 1e-6,
+        "num_attention_heads": q_heads, "num_key_value_heads": kv_heads,
+        "head_dim": spec["HD"],
+        "rope_parameters": {"partial_rotary_factor": spec["RD"] / spec["HD"],
+                            "rope_theta": 1e7},
+        "attention_bias": False, "attn_output_gate": True,
+        "linear_num_key_heads": spec["H_K"],
+        "linear_num_value_heads": spec["H_V"],
+        "linear_key_head_dim": spec["DK"],
+        "linear_value_head_dim": spec["DV"],
+        "linear_conv_kernel_dim": spec["CONV_K"],
+        "eos_token_id": 1,
+    }, "tie_word_embeddings": tie}
+
+
+def build_flat_weights(spec, q_heads, kv_heads, tie=False, seed=0):
+    rng = np.random.RandomState(seed)
+    f32 = lambda *s: (rng.randn(*s) * 0.02).astype(np.float32)
+    flat = {
+        "embed": f32(spec["VOCAB"], spec["HID"]),
+        "final_norm": f32(spec["HID"]),
+    }
+    if not tie:
+        flat["lm_head"] = f32(spec["HID"], spec["VOCAB"])
+    H, I, V = spec["HID"], spec["I"], spec["VOCAB"]
+    HK, HV, DK, DV = spec["H_K"], spec["H_V"], spec["DK"], spec["DV"]
+    QH, KVH, HD = q_heads, kv_heads, spec["HD"]
+    C = 2 * HK * DK + HV * DV
+    for i in range(spec["N"]):
+        full = (i + 1) % 4 == 0
+        L = {
+            "input_layernorm.weight": f32(H),
+            "post_attention_layernorm.weight": f32(H),
+            "mlp.gate_proj.weight": f32(I, H),
+            "mlp.up_proj.weight": f32(I, H),
+            "mlp.down_proj.weight": f32(H, I),
+        }
+        if full:
+            L.update({
+                "self_attn.q_proj.weight": f32(QH * HD * 2, H),
+                "self_attn.k_proj.weight": f32(KVH * HD, H),
+                "self_attn.v_proj.weight": f32(KVH * HD, H),
+                "self_attn.o_proj.weight": f32(H, QH * HD),
+                "self_attn.q_norm.weight": f32(HD),
+                "self_attn.k_norm.weight": f32(HD),
+            })
+        else:
+            L.update({
+                "linear_attn.in_proj_qkv.weight": f32(C, H),
+                "linear_attn.in_proj_z.weight": f32(HV * DV, H),
+                "linear_attn.in_proj_b.weight": f32(HV, H),
+                "linear_attn.in_proj_a.weight": f32(HV, H),
+                "linear_attn.conv1d.weight": f32(C, 1, spec["CONV_K"]),
+                "linear_attn.dt_bias": f32(HV),
+                "linear_attn.A_log": f32(HV),
+                "linear_attn.norm.weight": f32(DV),
+                "linear_attn.out_proj.weight": f32(H, HV * DV),
+            })
+        for k, v in L.items():
+            flat[f"L{i}.{k}"] = v
+    return flat
+
+
+RUNNER = r'''
+import json, sys
+import numpy as np
+import jax, jax.numpy as jnp
+sys.path.insert(0, sys.argv[1])
+version = sys.argv[2]
+flat_npz = np.load(sys.argv[3])
+spec = json.loads(sys.argv[4])
+out_path = sys.argv[5]
+
+import qwen38_model as M
+import qwen38_generation as GEN
+import qwen38_decode as DEC
+
+params = {"layers": {i: {} for i in range(spec["N"])}}
+for key in flat_npz.files:
+    arr = jnp.asarray(flat_npz[key])
+    if key.startswith("L"):
+        li, attr = key[1:].split(".", 1)
+        params["layers"][int(li)][attr] = arr
+    else:
+        params[key] = arr
+
+cfg_dict = spec["cfg"]
+if version == "v10":
+    G = M.make_model_cfg(
+        HID=spec["HID"], H_K=spec["H_K"], H_V=spec["H_V"], D_K=spec["DK"],
+        D_V=spec["DV"], Q_H=spec["Q_H"], KV_H=spec["KV_H"], HD=spec["HD"],
+        RD=spec["RD"], VOCAB=spec["VOCAB"], N_LAYERS=spec["N"], I=spec["I"],
+        CHUNK=spec["CHUNK"], full_interval=4)
+    kw = {"compute_dtype": jnp.float32}
+else:
+    from qwen_config import load_text_config
+    cfg = load_text_config(cfg_dict)
+    G = M.make_G(cfg, CHUNK=spec["CHUNK"])
+    kw = {"act_dtype": "fp32"}
+
+rng = np.random.RandomState(7)
+ids = jnp.asarray(rng.randint(0, spec["VOCAB"], (1, spec["S"])), jnp.int32)
+nxt = jnp.asarray([[5]], jnp.int32)
+ids_ext = jnp.concatenate([ids, nxt], axis=1)
+cap = spec["S"] + 4
+
+with jax.default_matmul_precision("highest"):
+    prefill_all = M.prefill_logits(params, ids, G)
+    prefill_last, cache = GEN.prefill_with_cache(params, ids, G, cache_capacity=cap, **kw)
+    decode_logits, _ = DEC.decode_step(params, nxt, jnp.asarray(spec["S"], jnp.int32), cache, G, **kw)
+    full_last, _ = GEN.prefill_with_cache(params, ids_ext, G, cache_capacity=cap + 1, **kw)
+
+np.savez(out_path,
+         prefill_all=np.asarray(prefill_all),
+         prefill_last=np.asarray(prefill_last),
+         decode_logits=np.asarray(decode_logits),
+         full_last=np.asarray(full_last))
+print("RUNNER_OK", version)
+'''
+
+
+def run_runner(version, rundir, flat, spec, out):
+    weights = TMP / f"weights_{version}.npz"
+    np.savez(weights, **flat)
+    env_spec = dict(spec)
+    env_spec["cfg"] = tiny_config_dict(spec, spec["Q_H"], spec["KV_H"])
+    r = subprocess.run(
+        [sys.executable, "-c", RUNNER, str(rundir), version, str(weights),
+         json.dumps(env_spec), str(out)],
+        capture_output=True, text=True, encoding="utf8")
+    if r.returncode != 0:
+        print(r.stdout)
+        print(r.stderr)
+        raise RuntimeError(f"runner {version} failed rc={r.returncode}")
+    return np.load(out)
+
+
+def max_abs(a, b):
+    return float(np.max(np.abs(a.astype(np.float64) - b.astype(np.float64))))
+
+
+def main():
+    # ---- 1. real metadata parse + TP plan ----
+    from qwen_config import load_text_config
+    p27 = ensure_config("Qwen/Qwen3.8-27B",
+                        "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+                        "config_27b.json")
+    p9 = ensure_config("Qwen/Qwen3.5-9B",
+                       "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+                       "config_9b.json")
+    c27 = load_text_config(p27, model_id="Qwen/Qwen3.8-27B")
+    c9 = load_text_config(p9, model_id="Qwen/Qwen3.5-9B")
+    assert (c27.num_hidden_layers, c27.num_full_layers, c27.num_linear_layers) == (64, 16, 48)
+    assert (c9.num_hidden_layers, c9.num_full_layers, c9.num_linear_layers) == (32, 8, 24)
+    assert c27.layer_types[3] == c9.layer_types[3] == "full_attention"
+    assert c27.expected_text_tensor_count() == 851
+    assert c9.expected_text_tensor_count() == 427
+    assert (c27.hidden_size, c9.hidden_size) == (5120, 4096)
+    assert (c27.intermediate_size, c9.intermediate_size) == (17408, 12288)
+    assert (c27.num_attention_heads, c9.num_attention_heads) == (24, 16)
+    assert c27.num_key_value_heads == c9.num_key_value_heads == 4
+    assert c27.rotary_dim == c9.rotary_dim == 64
+    assert c27.tie_word_embeddings is False and c9.tie_word_embeddings is False
+    assert c27.is_vl_wrapper and c9.is_vl_wrapper
+    plan27, plan9 = c27.tp_sharding_plan(8), c9.tp_sharding_plan(8)
+    assert plan27["needs_kv_replication"] and plan9["needs_kv_replication"]
+    assert not plan27["needs_head_padding"] and not plan9["needs_head_padding"]
+    log("PARSE_OK 27B(64=48+16,851) 9B(32=24+8,427) kv_replication=both, head_padding=none")
+
+    # ---- 2. transformers AutoConfig compatibility ----
+    import transformers
+    from transformers import AutoConfig
+    cfgdir = TMP / "cfg9b_autoconfig"
+    cfgdir.mkdir(parents=True, exist_ok=True)
+    (cfgdir / "config.json").write_bytes(p9.read_bytes())
+    cfg = AutoConfig.from_pretrained(str(cfgdir))
+    t = getattr(cfg, "text_config", cfg)
+    log(f"TRANSFORMERS_OK version={transformers.__version__} "
+        f"model_type={cfg.model_type} text_layers={t.num_hidden_layers} "
+        f"hidden={t.hidden_size} heads={t.num_attention_heads}/"
+        f"{t.num_key_value_heads}")
+
+    # ---- 3. v1.0 vs v1.1 exact fp32 equivalence ----
+    spec = tiny_spec()
+    flat = build_flat_weights(spec, spec["Q_H"], spec["KV_H"])
+    o10 = run_runner("v10", LATEST, flat, spec, TMP / "out_v10.npz")
+    o11 = run_runner("v11", HERE, flat, spec, TMP / "out_v11.npz")
+    d_pref = max_abs(o10["prefill_all"], o11["prefill_all"])
+    d_last = max_abs(o10["prefill_last"], o11["prefill_last"])
+    d_dec = max_abs(o10["decode_logits"], o11["decode_logits"])
+    cc10 = max_abs(o10["decode_logits"], o10["full_last"][:, -1:, :])
+    cc11 = max_abs(o11["decode_logits"], o11["full_last"][:, -1:, :])
+    assert max(d_pref, d_last, d_dec) < 1e-6, (d_pref, d_last, d_dec)
+    log(f"EQUIV_v10_vs_v11_FP32 max_abs_diff prefill_all={d_pref:.3e} "
+        f"prefill_last={d_last:.3e} decode={d_dec:.3e} "
+        f"(cache_consistency v1.0={cc10:.3e} v1.1={cc11:.3e})")
+
+    # ---- 4. 9B-proportioned tiny hybrid: fp32 vs bf16 + tie ----
+    import jax.numpy as jnp
+    import qwen38_model as M
+    import qwen38_generation as GEN
+    import qwen38_decode as DEC
+    from m3_1_kaggle import pack_params
+
+    spec9 = dict(tiny_spec())
+    spec9.update(Q_H=8, KV_H=2)  # 4:1 GQA like 9B's 16:4
+    cfg9 = load_text_config(tiny_config_dict(spec9, 8, 2))
+    G9 = M.make_G(cfg9, CHUNK=spec9["CHUNK"])
+    flat9 = build_flat_weights(spec9, 8, 2)
+
+    def nested(flat):
+        params = {"layers": {i: {} for i in range(spec9["N"])}}
+        for k, v in flat.items():
+            if k.startswith("L"):
+                li, attr = k[1:].split(".", 1)
+                params["layers"][int(li)][attr] = jnp.asarray(v)
+            else:
+                params[k] = jnp.asarray(v)
+        return params
+
+    params9 = nested(flat9)
+    rng = np.random.RandomState(11)
+    ids9 = jnp.asarray(rng.randint(0, spec9["VOCAB"], (1, spec9["S"])), jnp.int32)
+    nxt9 = jnp.asarray([[3]], jnp.int32)
+    ids9_ext = jnp.concatenate([ids9, nxt9], axis=1)
+    res = {}
+    for mode in ("fp32", "bf16"):
+        last, cache = GEN.prefill_with_cache(params9, ids9, G9,
+                                             cache_capacity=spec9["S"] + 4,
+                                             act_dtype=mode)
+        dec, _ = DEC.decode_step(params9, nxt9, jnp.asarray(spec9["S"], jnp.int32),
+                                 cache, G9, act_dtype=mode)
+        full, _ = GEN.prefill_with_cache(params9, ids9_ext, G9,
+                                         cache_capacity=spec9["S"] + 5,
+                                         act_dtype=mode)
+        assert bool(jnp.isfinite(last).all()) and bool(jnp.isfinite(dec).all())
+        cc = float(jnp.max(jnp.abs(dec - full[:, -1:, :])))
+        res[mode] = (np.asarray(last), np.asarray(dec), cc)
+        log(f"TINY9B_{mode} last_shape={tuple(last.shape)} decode_shape={tuple(dec.shape)} "
+            f"finite=yes cache_consistency_max_abs={cc:.3e}")
+    a = res["fp32"][0].reshape(-1).astype(np.float64)
+    b = res["bf16"][0].reshape(-1).astype(np.float64)
+    cos = float(np.dot(a, b) / (math.sqrt(np.dot(a, a)) * math.sqrt(np.dot(b, b))))
+    drift = float(np.max(np.abs(a - b)))
+    log(f"TINY9B_bf16_vs_fp32 cosine={cos:.9f} max_abs_drift={drift:.3e}")
+
+    # tie_word_embeddings paths
+    flat_tied = build_flat_weights(spec9, 8, 2, tie=True)
+    tied_flat = {k: jnp.asarray(v) for k, v in flat_tied.items()}
+    tied_flat = {k.replace("L", "model.language_model.layers.", 1):
+                 v for k, v in tied_flat.items() if k.startswith("L")} | {
+        k: v for k, v in tied_flat.items() if not k.startswith("L")}
+    tied_flat["model.language_model.embed_tokens.weight"] = tied_flat.pop("embed")
+    tied_flat["model.language_model.norm.weight"] = tied_flat.pop("final_norm")
+    cfg_tied = load_text_config(tiny_config_dict(spec9, 8, 2, tie=True))
+    p_tied = pack_params(dict(tied_flat), cfg_tied, verbose=False)
+    expected = np.transpose(np.asarray(tied_flat["model.language_model.embed_tokens.weight"]))
+    assert np.array_equal(np.asarray(p_tied["lm_head"]), expected)
+    log("PACK_TIED_OK lm_head == embed.T when lm_head absent and tie=True")
+    cfg_untied = load_text_config(tiny_config_dict(spec9, 8, 2, tie=False))
+    try:
+        pack_params(dict(tied_flat), cfg_untied, verbose=False)
+        raise AssertionError("expected missing lm_head failure")
+    except RuntimeError as e:
+        log(f"PACK_UNTIED_FAIL_CLOSED_OK {str(e)[:60]}")
+
+    log("ALL_V1_1_CPU_TESTS_PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
