@@ -1,0 +1,42 @@
+# Credentials and secrets — never commit
+api-keys/
+**/kaggle.json
+**/*_token*.env
+**/*token*.txt
+.env
+.env.*
+*.pem
+*.key
+*credval*
+**/*credential*
+**/*secret*
+**/*token*
+!**/tokenizer*
+
+# Release hygiene — large/binary/temp artifacts
+*.npy
+*.npz
+!kaggle/latest/precision_oracle.npz
+*.bin
+*.safetensors
+*.log
+p1_outputs/
+
+# Local environments and caches
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.venv/
+
+# Historical experiments, vendored code, and generated artifacts
+_recon/
+_simenv/
+recon/
+kaggle/*.py
+kaggle/*.json
+kaggle/*.ipynb
+kaggle/*.npz
+kaggle/*.diff
+kaggle/*.whl
+kaggle/output/

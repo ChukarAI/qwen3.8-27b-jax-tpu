@@ -1,0 +1,60 @@
+--- a/kaggle/qwen35_jax.py (normalized LF)
++++ b/kaggle/latest/qwen35_jax.py (normalized LF)
+@@ -14,7 +14,7 @@
+ Layer ops mirror transformers 5.16.1 `qwen3_5` EXACTLY (see m2_kaggle.py docstring):
+   bf16 GEMMs (fp32 accum), (1+w) RMSNorm in fp32, GDN plain-w/silu norm, causal conv k=4
+   bf16+SiLU, in-kernel l2norm(q,k), partial RoPE fp32 cos/sin -> bf16, GQA head-axis repeat,
+-  fp32 softmax, sigmoid output gate, SwiGLU.
++  fp32 softmax, FP32-opmath SiLU/sigmoid followed by one dtype round, SwiGLU.
+ """
+ import jax
+ import jax.lax
+@@ -198,10 +198,20 @@
+   return (normed_bf * jax.nn.silu(z.astype(jnp.float32))).astype(x.dtype)
+ 
+ 
++def _sigmoid(x):
++  """PyTorch opmath: evaluate in FP32, then round once to the input dtype."""
++  return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
++
++
++def _silu(x):
++  """Keep SiLU's internal sigmoid/product in FP32 before the BF16 round."""
++  return jax.nn.silu(x.astype(jnp.float32)).astype(x.dtype)
++
++
+ def _mlp(x, W, G):
+   g = x @ W["mlp.gate_proj.weight"].T
+   u = x @ W["mlp.up_proj.weight"].T
+-  return (jax.nn.silu(g) * u) @ W["mlp.down_proj.weight"].T
++  return (_silu(g) * u) @ W["mlp.down_proj.weight"].T
+ 
+ 
+ def _partial_rope(x, pos, G, theta=THETA):
+@@ -244,7 +254,7 @@
+   v = v.reshape(B, S, G["H_V"], G["DV"])
+   g = -jnp.exp(W["linear_attn.A_log"].astype(jnp.float32)) * jax.nn.softplus(
+       a.astype(jnp.float32) + W["linear_attn.dt_bias"].astype(jnp.float32))
+-  beta = jax.nn.sigmoid(b)
++  beta = _sigmoid(b)
+   zero = jnp.zeros((B, G["H_V"], G["DK"], G["DV"]), jnp.float32)
+   core_out, state = jax_chunk_gated_delta_rule(
+       q, k, v, g, beta, chunk_size=G["CHUNK"], initial_state=zero,
+@@ -287,7 +297,7 @@
+   aw = jax.nn.softmax((logits + mask[None, None]).astype(jnp.float32), axis=-1).astype(hs.dtype)
+   ov = jnp.matmul(aw, vvp)                      # bf16 GEMM
+   ov = ov.transpose(0, 2, 1, 3).reshape(B, S, -1)
+-  ov = ov * jax.nn.sigmoid(gate.reshape(B, S, -1))
++  ov = ov * _sigmoid(gate.reshape(B, S, -1))
+   hs2 = ov @ W["self_attn.o_proj.weight"].T
+   hs = residual + hs2
+   residual = hs
+@@ -323,7 +333,7 @@
+   v = v.reshape(B, 1, G["H_V"], G["DV"])
+   g = -jnp.exp(W["linear_attn.A_log"].astype(jnp.float32)) * jax.nn.softplus(
+       a.astype(jnp.float32) + W["linear_attn.dt_bias"].astype(jnp.float32))
+-  beta = jax.nn.sigmoid(b)
++  beta = _sigmoid(b)
+   core_out, state = jax_ar_gated_delta_rule(
+       q, k, v, g, beta, initial_state=core_state,
+       use_qk_norm_in_gdn=True, compute_dtype=jnp.float32)

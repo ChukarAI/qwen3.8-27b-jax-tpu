@@ -1,0 +1,15 @@
+{
+  "git_commit": "34867333a6cc77f9fd7eb13fd0897bc17ac56a52",
+  "working_tree_dirty": false,
+  "payload_hashes": {
+    "m32_streamed_ref.py": "d0108c41dfde5c77aeedf9296eaa6d929c2a4ca979b540f8657a088116dba3ca",
+    "reference_sequence.py": "e5b5eacc53c6b2d8d5c9799f9f5d22629ce8502f345a693ab53c6fd4c35f27d2",
+    "logit_capture.py": "8a2394c5cfc2324c75ed7699af8b591c03b8bded301098b1d1254d9635877974",
+    "run_context_reference.py": "d03a940731921496bdcc6ded0ef1e5a0aff0f9527d74b12a2366f9192e1fbab6",
+    "test_m32_streamed_local.py": "9c273933ddd246ba119234d3fe56e31efcad0149a6845515f28440cf9bdf5932",
+    "checkpoint.json": "734086f15323fcf744cd3b844a1980e0230a467a9cd7f55eeafe814d82a5eac2",
+    "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+    "text_acceptance.json": "369aa1f957dae240aeb52f93497eb3d106844fde22f176ec99574f5e2474885c",
+    "context_reference.json": "ea48467ab5b8b3e55b3df900b263a163c2aa78e8c5c63237fb402cf07693e626"
+  }
+}

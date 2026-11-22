@@ -1,0 +1,2 @@
+# Preserve recovered bytes exactly: disable Git end-of-line conversion.
+* -text

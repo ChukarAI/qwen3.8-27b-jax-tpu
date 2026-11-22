@@ -1,0 +1,9 @@
+{
+  "model_id": "Qwen/Qwen3.8-27B",
+  "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+  "referenced_shards": 18,
+  "source": "Archived Hugging Face metadata copied with project; not reverified remotely",
+  "metadata_sha256": "9737d5e71a5a450f4904033559172eef26e0ccdf97749220757178b04d0a4ff4",
+  "index_sha256": "77042094076611b69791a610065f28b7013b8c621795fa86ddccc8bac7d1b9df",
+  "config_sha256": "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab"
+}

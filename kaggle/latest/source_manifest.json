@@ -1,0 +1,23 @@
+{
+  "git_commit": "daef01e4bc4cc156a5ee5ffe872ffc0fad39d155",
+  "working_tree_dirty": false,
+  "payload_hashes": {
+    "qwen35_jax.py": "f1eee582b2742d322f91416ec829080ca90aa3b57e8b732bfde1c6611b07b6c9",
+    "qwen38_model.py": "add4c14296b4242499a735a90bd8bb1582e354f862dbb2a3a5a2d1553b2a89d1",
+    "qwen38_decode.py": "9dfd15fe4c315d91277943f4de34eae569db9a4c09a78cfa1c20e7419af87ba4",
+    "qwen38_generation.py": "25f0dc389d8ed5d28d07a13ca4690dbdf008f7528e666f7230f05de03f1638cb",
+    "m3_1_loader.py": "95d008ea228ce43616abe8d310ba02bee8c0604cf49af3734e59a4c886e6cc72",
+    "m3_1_kaggle.py": "97ec6c3dd5bb34382ada640417db4fc348cc48b78788963cd3bc7a3d927f3e6e",
+    "m3_2_ref.py": "f58a93b155298795b4af82331bea51b06152c38cf1e39a8e0faff8e40ed4a59c",
+    "logit_capture.py": "8a2394c5cfc2324c75ed7699af8b591c03b8bded301098b1d1254d9635877974",
+    "run_reference_recovery.py": "c1608adec6822d6e106712125f59e9fb1ccfe5c8a2bcd9e154478a6c11c26567",
+    "run_context_profile.py": "5ff662e19995ac02cd661fb95db44d5b15490a628794b943bf331b3511acefb1",
+    "checkpoint.json": "734086f15323fcf744cd3b844a1980e0230a467a9cd7f55eeafe814d82a5eac2",
+    "text_acceptance.json": "369aa1f957dae240aeb52f93497eb3d106844fde22f176ec99574f5e2474885c",
+    "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+    "context_reference.json": "ea48467ab5b8b3e55b3df900b263a163c2aa78e8c5c63237fb402cf07693e626",
+    "precision_oracle.npz": "40055094a39f62d95d7961ad931afcd84c2b410616975ac103b772c79648870a"
+  },
+  "oracle_torch": "2.10.0+cpu",
+  "oracle_seed": 2001
+}

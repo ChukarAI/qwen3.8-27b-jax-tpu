@@ -1,0 +1,32 @@
+{
+  "status": "PREPARED_NOT_EXECUTED",
+  "model_id": "Qwen/Qwen3.8-27B",
+  "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+  "prompt_construction": {
+    "source": "pinned text_acceptance cases concatenated with separator token 198",
+    "base_tokens": 166,
+    "base_sha256": "fdf80344135085eab68a07ece6da4e901219360f135510d145da031b38384fef",
+    "separator": 198
+  },
+  "reference": {
+    "framework": "official Hugging Face Qwen3_5 modules via StreamedQwen35Ref",
+    "dtype": "float32",
+    "torch": "2.10.0+cu128",
+    "transformers": "5.16.1",
+    "tf32": false
+  },
+  "gate": {
+    "mrel_less_than": 0.005,
+    "cosine_greater_than": 0.999
+  },
+  "lengths": [
+    {
+      "length": 512,
+      "ids_sha256": "47a6feeca354d464bfb7fd64151a5deb49ecc756bafee6e52bd6dd0a3d45cacc"
+    },
+    {
+      "length": 1024,
+      "ids_sha256": "a6e44c2c3a424caba966c50455878fd80ce07d73cbc34d4f2fa82779b6085161"
+    }
+  ]
+}

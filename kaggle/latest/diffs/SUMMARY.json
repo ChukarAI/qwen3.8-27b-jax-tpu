@@ -1,0 +1,218 @@
+{
+  "generated_utc": "2026-11-07T15:32:23.275881+00:00",
+  "scope": "recovered context-profile payload vs existing kaggle/ copies",
+  "rows": [
+    {
+      "file": "checkpoint.json",
+      "recovered_sha256": "734086f15323fcf744cd3b844a1980e0230a467a9cd7f55eeafe814d82a5eac2",
+      "recovered_bytes": 484,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\checkpoint.json",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "context_reference.json",
+      "recovered_sha256": "ea48467ab5b8b3e55b3df900b263a163c2aa78e8c5c63237fb402cf07693e626",
+      "recovered_bytes": 956,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\context_reference.json",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "generation_config.json",
+      "recovered_sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "recovered_bytes": 202,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\generation_config.json",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "logit_capture.py",
+      "recovered_sha256": "8a2394c5cfc2324c75ed7699af8b591c03b8bded301098b1d1254d9635877974",
+      "recovered_bytes": 1658,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\logit_capture.py",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "m3_1_kaggle.py",
+      "recovered_sha256": "97ec6c3dd5bb34382ada640417db4fc348cc48b78788963cd3bc7a3d927f3e6e",
+      "recovered_bytes": 3868,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\m3_1_kaggle.py",
+      "local_exists": true,
+      "local_sha256": "97ec6c3dd5bb34382ada640417db4fc348cc48b78788963cd3bc7a3d927f3e6e",
+      "local_bytes": 3868,
+      "status": "IDENTICAL_MODULO_LINE_ENDINGS",
+      "line_endings": {
+        "local_crlf": 0,
+        "local_lf": 112,
+        "recovered_crlf": 0,
+        "recovered_lf": 112
+      },
+      "normalized_diff_file": null,
+      "normalized_added": 0,
+      "normalized_removed": 0
+    },
+    {
+      "file": "m3_1_loader.py",
+      "recovered_sha256": "95d008ea228ce43616abe8d310ba02bee8c0604cf49af3734e59a4c886e6cc72",
+      "recovered_bytes": 11110,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\m3_1_loader.py",
+      "local_exists": true,
+      "local_sha256": "95d008ea228ce43616abe8d310ba02bee8c0604cf49af3734e59a4c886e6cc72",
+      "local_bytes": 11110,
+      "status": "IDENTICAL_MODULO_LINE_ENDINGS",
+      "line_endings": {
+        "local_crlf": 0,
+        "local_lf": 272,
+        "recovered_crlf": 0,
+        "recovered_lf": 272
+      },
+      "normalized_diff_file": null,
+      "normalized_added": 0,
+      "normalized_removed": 0
+    },
+    {
+      "file": "m3_2_ref.py",
+      "recovered_sha256": "f58a93b155298795b4af82331bea51b06152c38cf1e39a8e0faff8e40ed4a59c",
+      "recovered_bytes": 2338,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\m3_2_ref.py",
+      "local_exists": true,
+      "local_sha256": "f58a93b155298795b4af82331bea51b06152c38cf1e39a8e0faff8e40ed4a59c",
+      "local_bytes": 2338,
+      "status": "IDENTICAL_MODULO_LINE_ENDINGS",
+      "line_endings": {
+        "local_crlf": 0,
+        "local_lf": 60,
+        "recovered_crlf": 0,
+        "recovered_lf": 60
+      },
+      "normalized_diff_file": null,
+      "normalized_added": 0,
+      "normalized_removed": 0
+    },
+    {
+      "file": "precision_oracle.npz",
+      "recovered_sha256": "40055094a39f62d95d7961ad931afcd84c2b410616975ac103b772c79648870a",
+      "recovered_bytes": 33885,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\precision_oracle.npz",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "qwen35_jax.py",
+      "recovered_sha256": "f1eee582b2742d322f91416ec829080ca90aa3b57e8b732bfde1c6611b07b6c9",
+      "recovered_bytes": 17628,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\qwen35_jax.py",
+      "local_exists": true,
+      "local_sha256": "0a447f4e18d11b34ce5da9fb4c3cf5d01e1c4616d039d358a910818bbc496865",
+      "local_bytes": 17644,
+      "status": "DIFFERS",
+      "diff_file": "diffs\\qwen35_jax.py.diff",
+      "diff_lines": 687,
+      "added": 347,
+      "removed": 337,
+      "line_endings": {
+        "local_crlf": 337,
+        "local_lf": 0,
+        "recovered_crlf": 0,
+        "recovered_lf": 347
+      },
+      "normalized_diff_file": "diffs\\normalized\\qwen35_jax.py.diff",
+      "normalized_added": 15,
+      "normalized_removed": 5
+    },
+    {
+      "file": "qwen38_decode.py",
+      "recovered_sha256": "9dfd15fe4c315d91277943f4de34eae569db9a4c09a78cfa1c20e7419af87ba4",
+      "recovered_bytes": 7967,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\qwen38_decode.py",
+      "local_exists": true,
+      "local_sha256": "8e0b74e6e07576ab6b3f394dea695f9f6ad1218da872ff493b38428d683144fc",
+      "local_bytes": 6709,
+      "status": "DIFFERS",
+      "diff_file": "diffs\\qwen38_decode.py.diff",
+      "diff_lines": 292,
+      "added": 157,
+      "removed": 132,
+      "line_endings": {
+        "local_crlf": 132,
+        "local_lf": 0,
+        "recovered_crlf": 0,
+        "recovered_lf": 157
+      },
+      "normalized_diff_file": "diffs\\normalized\\qwen38_decode.py.diff",
+      "normalized_added": 31,
+      "normalized_removed": 6
+    },
+    {
+      "file": "qwen38_generation.py",
+      "recovered_sha256": "25f0dc389d8ed5d28d07a13ca4690dbdf008f7528e666f7230f05de03f1638cb",
+      "recovered_bytes": 7212,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\qwen38_generation.py",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "qwen38_model.py",
+      "recovered_sha256": "add4c14296b4242499a735a90bd8bb1582e354f862dbb2a3a5a2d1553b2a89d1",
+      "recovered_bytes": 5078,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\qwen38_model.py",
+      "local_exists": true,
+      "local_sha256": "add4c14296b4242499a735a90bd8bb1582e354f862dbb2a3a5a2d1553b2a89d1",
+      "local_bytes": 5078,
+      "status": "IDENTICAL_MODULO_LINE_ENDINGS",
+      "line_endings": {
+        "local_crlf": 0,
+        "local_lf": 115,
+        "recovered_crlf": 0,
+        "recovered_lf": 115
+      },
+      "normalized_diff_file": null,
+      "normalized_added": 0,
+      "normalized_removed": 0
+    },
+    {
+      "file": "run_context_profile.py",
+      "recovered_sha256": "5ff662e19995ac02cd661fb95db44d5b15490a628794b943bf331b3511acefb1",
+      "recovered_bytes": 13343,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\run_context_profile.py",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "run_reference_recovery.py",
+      "recovered_sha256": "c1608adec6822d6e106712125f59e9fb1ccfe5c8a2bcd9e154478a6c11c26567",
+      "recovered_bytes": 7997,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\run_reference_recovery.py",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "source_manifest.json",
+      "recovered_sha256": "da854b4de97b8e1a37318660a8d757b0eb6a0b227646c7393c518b4121c48492",
+      "recovered_bytes": 1579,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\source_manifest.json",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    },
+    {
+      "file": "text_acceptance.json",
+      "recovered_sha256": "369aa1f957dae240aeb52f93497eb3d106844fde22f176ec99574f5e2474885c",
+      "recovered_bytes": 6311,
+      "local_path": "Q:\\Vibe Coding\\Qwen3.8-27b-TPU\\kaggle\\text_acceptance.json",
+      "local_exists": false,
+      "status": "MISSING_LOCALLY",
+      "diff_file": null
+    }
+  ]
+}

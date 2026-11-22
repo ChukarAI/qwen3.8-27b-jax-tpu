@@ -1,0 +1,49 @@
+{
+  "kernel_id": "gerahoun/qwen38-context-profile",
+  "title": "Qwen38 context profile",
+  "kernel_version": "UNRESOLVED",
+  "version_resolution": {
+    "status": "UNRESOLVED",
+    "reason": "The notebook was pulled without a version selector on 2026-11-07; no Kaggle version number appears in any recovered artifact. Secure authenticated retrieval was not available because the exposed token rotation could not be verified.",
+    "pin_evidence": "Content is correlated to the completed run by report.started_at_utc, source manifest hash, and payload hashes; this is a content correlation, not a Kaggle version pin."
+  },
+  "run": {
+    "kaggle_last_run_utc": "2026-11-06T21:22:43.493000",
+    "report_started_at_utc": "2026-11-06T21:24:58.458086+00:00",
+    "report_elapsed_s": 5312.879939054,
+    "report_status": "MEASUREMENTS_COMPLETE",
+    "machine_devices": [
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite",
+      "TPU v5 lite"
+    ],
+    "jax_version": "0.10.2",
+    "model_id": "Qwen/Qwen3.8-27B",
+    "revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+    "input_sha256": "607ff2bec835c5d7e4554606253eb966347fc265de9f9bcc73e6eca6cf6ef541"
+  },
+  "retrieval": {
+    "pulled_at_utc": "2026-11-07T14:06:52Z",
+    "pull_command": "kaggle kernels pull gerahoun/qwen38-context-profile -p /tmp/kcheck/cp",
+    "pull_was_versioned": false,
+    "source_origin": "Kaggle kernel notebook cell 2 (0-indexed cell 1), base64 payload dict",
+    "artifacts_dir_at_pull": "<REDACTED_LOCAL_PATH>",
+    "output_dir_at_pull": "<REDACTED_LOCAL_PATH>"
+  },
+  "hashes": {
+    "pulled_notebook_sha256": "8363d0415f22d513c758332b227e6ab287bac6670e6140baf98dcfc81100805b",
+    "report_json_sha256": "4664ed38d4b7c17fd398d1db0b3485f8d953ced33f0ebd622dee74b729f5f557",
+    "embedded_source_manifest_sha256": "da854b4de97b8e1a37318660a8d757b0eb6a0b227646c7393c518b4121c48492",
+    "author_source_git_commit": "daef01e4bc4cc156a5ee5ffe872ffc0fad39d155",
+    "author_working_tree_dirty": false
+  },
+  "auth_gate": {
+    "remote_retrieval_during_p0": "NOT_PERFORMED",
+    "reason": "Credential files predate the exposure session; no rotation evidence; secure authentication unavailable."
+  }
+}

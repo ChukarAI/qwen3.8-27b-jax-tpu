@@ -1,0 +1,192 @@
+{
+  "kernel_id": "gerahoun/qwen38-context-profile",
+  "kernel_version": "UNRESOLVED",
+  "pulled_notebook_sha256": "8363d0415f22d513c758332b227e6ab287bac6670e6140baf98dcfc81100805b",
+  "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+  "payload_file_count": 16,
+  "method": "base64 payload decoded byte-for-byte from notebook cell 2; hashes verified against embedded source_manifest.json",
+  "source_manifest_verified": true,
+  "original_notebook_filename": "qwen38-context-profile.ipynb",
+  "source_origin": "Kaggle kernel notebook cell 2 (0-indexed cell 1), base64 payload dict",
+  "pull_was_versioned": false,
+  "author_source_git_commit": "daef01e4bc4cc156a5ee5ffe872ffc0fad39d155",
+  "author_working_tree_dirty": false,
+  "version_resolution": {
+    "status": "UNRESOLVED",
+    "reason": "The notebook was pulled without a Kaggle version selector on 2026-11-07; no version number is present in the notebook, output artifacts, or embedded manifest.",
+    "evidence": "Content correlation only: Kaggle last-run 2026-11-06T21:22:43.493Z, report started 2026-11-06T21:24:58.458086Z, status MEASUREMENTS_COMPLETE, 8x TPU v5 lite, embedded payload hashes match. See provenance/run_correlation.json."
+  },
+  "line_endings": "All recovered payload files use LF. Local kaggle/qwen35_jax.py and kaggle/qwen38_decode.py use CRLF and are stale; raw diffs therefore show whole-file churn. Normalized LF diffs are authoritative. See diffs/SUMMARY.json.",
+  "run": {
+    "kaggle_last_run_utc": "2026-11-06T21:22:43.493000",
+    "report_started_at_utc": "2026-11-06T21:24:58.458086+00:00",
+    "report_elapsed_s": 5312.879939054,
+    "report_status": "MEASUREMENTS_COMPLETE",
+    "jax_version": "0.10.2",
+    "machine_shape": "8 x TPU v5 lite"
+  },
+  "files": [
+    {
+      "path": "checkpoint.json",
+      "sha256": "734086f15323fcf744cd3b844a1980e0230a467a9cd7f55eeafe814d82a5eac2",
+      "bytes": 484,
+      "original_filename": "checkpoint.json",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['checkpoint.json']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "context_reference.json",
+      "sha256": "ea48467ab5b8b3e55b3df900b263a163c2aa78e8c5c63237fb402cf07693e626",
+      "bytes": 956,
+      "original_filename": "context_reference.json",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['context_reference.json']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "generation_config.json",
+      "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "bytes": 202,
+      "original_filename": "generation_config.json",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['generation_config.json']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "logit_capture.py",
+      "sha256": "8a2394c5cfc2324c75ed7699af8b591c03b8bded301098b1d1254d9635877974",
+      "bytes": 1658,
+      "original_filename": "logit_capture.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['logit_capture.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "m3_1_kaggle.py",
+      "sha256": "97ec6c3dd5bb34382ada640417db4fc348cc48b78788963cd3bc7a3d927f3e6e",
+      "bytes": 3868,
+      "original_filename": "m3_1_kaggle.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['m3_1_kaggle.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "m3_1_loader.py",
+      "sha256": "95d008ea228ce43616abe8d310ba02bee8c0604cf49af3734e59a4c886e6cc72",
+      "bytes": 11110,
+      "original_filename": "m3_1_loader.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['m3_1_loader.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "m3_2_ref.py",
+      "sha256": "f58a93b155298795b4af82331bea51b06152c38cf1e39a8e0faff8e40ed4a59c",
+      "bytes": 2338,
+      "original_filename": "m3_2_ref.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['m3_2_ref.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "precision_oracle.npz",
+      "sha256": "40055094a39f62d95d7961ad931afcd84c2b410616975ac103b772c79648870a",
+      "bytes": 33885,
+      "original_filename": "precision_oracle.npz",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['precision_oracle.npz']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "qwen35_jax.py",
+      "sha256": "f1eee582b2742d322f91416ec829080ca90aa3b57e8b732bfde1c6611b07b6c9",
+      "bytes": 17628,
+      "original_filename": "qwen35_jax.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['qwen35_jax.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "qwen38_decode.py",
+      "sha256": "9dfd15fe4c315d91277943f4de34eae569db9a4c09a78cfa1c20e7419af87ba4",
+      "bytes": 7967,
+      "original_filename": "qwen38_decode.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['qwen38_decode.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "qwen38_generation.py",
+      "sha256": "25f0dc389d8ed5d28d07a13ca4690dbdf008f7528e666f7230f05de03f1638cb",
+      "bytes": 7212,
+      "original_filename": "qwen38_generation.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['qwen38_generation.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "qwen38_model.py",
+      "sha256": "add4c14296b4242499a735a90bd8bb1582e354f862dbb2a3a5a2d1553b2a89d1",
+      "bytes": 5078,
+      "original_filename": "qwen38_model.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['qwen38_model.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "run_context_profile.py",
+      "sha256": "5ff662e19995ac02cd661fb95db44d5b15490a628794b943bf331b3511acefb1",
+      "bytes": 13343,
+      "original_filename": "run_context_profile.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['run_context_profile.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "run_reference_recovery.py",
+      "sha256": "c1608adec6822d6e106712125f59e9fb1ccfe5c8a2bcd9e154478a6c11c26567",
+      "bytes": 7997,
+      "original_filename": "run_reference_recovery.py",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['run_reference_recovery.py']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "source_manifest.json",
+      "sha256": "da854b4de97b8e1a37318660a8d757b0eb6a0b227646c7393c518b4121c48492",
+      "bytes": 1579,
+      "original_filename": "source_manifest.json",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['source_manifest.json']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "text_acceptance.json",
+      "sha256": "369aa1f957dae240aeb52f93497eb3d106844fde22f176ec99574f5e2474885c",
+      "bytes": 6311,
+      "original_filename": "text_acceptance.json",
+      "payload_location": "notebook cell 2 (0-indexed cell 1), payload['text_acceptance.json']",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "provenance/qwen38-context-profile.ipynb",
+      "sha256": "8363d0415f22d513c758332b227e6ab287bac6670e6140baf98dcfc81100805b",
+      "bytes": 165373,
+      "original_filename": "qwen38-context-profile.ipynb",
+      "payload_location": "pulled notebook (verbatim)",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    },
+    {
+      "path": "provenance/run_correlation.json",
+      "sha256": "8589d372c5a07652ca9355044bc5d60714ef954200bc2d1de95b5dd684c253aa",
+      "bytes": 2324,
+      "original_filename": "run_correlation.json",
+      "payload_location": "generated from recovered artifacts",
+      "extraction_timestamp_utc": "2026-11-07T15:32:23.275881+00:00",
+      "kernel_version": "UNRESOLVED"
+    }
+  ]
+}

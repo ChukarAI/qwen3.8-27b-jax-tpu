@@ -1,0 +1,50 @@
+{
+  "reference_provenance": "PARTIAL_MANIFEST_PINNED",
+  "reference_origin_commit": "34867333a6cc77f9fd7eb13fd0897bc17ac56a52",
+  "origin_commit_available": false,
+  "origin_commit_status": "The referenced commit is not present in this repository or in local Git object storage. These files are authenticated only by the complete SHA-256 values recorded in source_manifest.json.",
+  "source_manifest": {
+    "file": "source_manifest.json",
+    "sha256": "b0743def8dd01e5673822898aa3e1421ff77da1f71cfcbe6409d260f857067f7",
+    "recorded_git_commit": "34867333a6cc77f9fd7eb13fd0897bc17ac56a52",
+    "recorded_working_tree_dirty": false
+  },
+  "files": {
+    "m32_streamed_ref.py": {
+      "sha256": "d0108c41dfde5c77aeedf9296eaa6d929c2a4ca979b540f8657a088116dba3ca",
+      "bytes": 13723,
+      "origin_path": "context_reference_code/m32_streamed_ref.py"
+    },
+    "reference_sequence.py": {
+      "sha256": "e5b5eacc53c6b2d8d5c9799f9f5d22629ce8502f345a693ab53c6fd4c35f27d2",
+      "bytes": 3927,
+      "origin_path": "context_reference_code/reference_sequence.py"
+    }
+  },
+  "dependencies": {
+    "python": ">=3.10",
+    "torch": "2.10.0",
+    "transformers": "5.16.1",
+    "safetensors": "required; version not pinned by the origin manifest"
+  },
+  "dependency_note": "torch and transformers versions are taken from the same context-reference package metadata (context_reference.json). run_4k_reference.py enforces torch 2.10.0 and transformers 5.16.1 before model construction.",
+  "import_roots": {
+    "m32_streamed_ref.py": [
+      "gc",
+      "json",
+      "os",
+      "safetensors",
+      "time",
+      "torch",
+      "transformers",
+      "types"
+    ],
+    "reference_sequence.py": [
+      "contextlib",
+      "torch",
+      "transformers"
+    ]
+  },
+  "self_contained": true,
+  "verification": "Both source files match their complete pinned SHA-256 values and require no project-local imports."
+}
