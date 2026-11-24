@@ -9,6 +9,9 @@ Covers:
      pack_params paths, and bf16-vs-fp32 drift.
   5. 4B metadata, reference tied-embedding loading, configurable sequences,
      and tied-embedding execution on a simulated eight-device CPU mesh.
+  6. Stored tensor counts for 0.8B/2B/4B/9B/27B, mixed BF16/FP32 loading,
+     and unindexed single-shard fallback.
+  7. Untied and tied lm_head sharding on a simulated eight-device CPU mesh.
 
 Run:  python test_v1_1_cpu.py
 """
@@ -237,9 +240,14 @@ for key in flat_npz.files:
     elif key.startswith("L"):
         li, attr = key[1:].split(".", 1)
         name = f"model.language_model.layers.{li}.{attr}"
+    elif key == "lm_head":
+        name = "lm_head.weight"
     else:
         raise AssertionError(key)
-    flat[name] = flat_npz[key]
+    array = flat_npz[key]
+    if LOADER._needs_transpose_for_consumer(name, array.shape):
+        array = np.ascontiguousarray(array.T)
+    flat[name] = array
 
 sharded = {}
 with mesh:
@@ -254,8 +262,13 @@ head_spec = NamedSharding(mesh, P(None, "tp"))
 replicated_spec = NamedSharding(mesh, P())
 assert params["embed"].sharding == embed_spec
 assert params["lm_head"].sharding == head_spec
-assert np.array_equal(np.asarray(params["lm_head"]),
-                      np.transpose(np.asarray(params["embed"]), (1, 0)))
+if cfg.tie_word_embeddings:
+    assert "lm_head.weight" not in flat
+    assert np.array_equal(np.asarray(params["lm_head"]),
+                          np.transpose(np.asarray(params["embed"]), (1, 0)))
+else:
+    assert np.array_equal(np.asarray(params["lm_head"]),
+                          np.transpose(flat_npz["lm_head"]))
 full_layer = params["layers"][spec["N"] - 1]
 assert full_layer["self_attn.k_proj.weight"].sharding == replicated_spec
 assert full_layer["self_attn.v_proj.weight"].sharding == replicated_spec
@@ -271,6 +284,7 @@ report = {
     "lm_head_shape": list(params["lm_head"].shape),
     "embed_shards": len(params["embed"].addressable_shards),
     "lm_head_shards": len(params["lm_head"].addressable_shards),
+    "tied": cfg.tie_word_embeddings,
     "kv_shards": len(full_layer["self_attn.k_proj.weight"].addressable_shards),
     "cache_consistency": {},
 }
@@ -342,13 +356,80 @@ def check_reference_tied_and_sequences():
     log("REF_TIED_AND_CONFIGURABLE_SEQUENCES_OK")
 
 
-def check_tp8_tied_sharding(spec):
-    flat = build_flat_weights(spec, 8, 2, tie=True)
-    weights = TMP / "weights_tp8_tied.npz"
+def check_loader_dtypes_and_single_shard():
+    import jax
+    import jax.numpy as jnp
+    import torch
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+    from safetensors.torch import save_file
+    import m3_1_loader as LOADER
+
+    bf16_name = "model.language_model.layers.0.linear_attn.in_proj_a.weight"
+    a_log_name = "model.language_model.layers.0.linear_attn.A_log"
+    norm_name = "model.language_model.layers.0.linear_attn.norm.weight"
+    lm_head_name = "lm_head.weight"
+    bf16 = torch.tensor([[1.0, -2.0, 0.5], [3.0, 0.25, -4.0]],
+                        dtype=torch.bfloat16)
+    a_log = torch.tensor([0.0, 1.0, -2.5, 3.1415927], dtype=torch.float32)
+    norm = torch.tensor([1.0, 0.5, -0.25], dtype=torch.float32)
+    lm_head = torch.arange(15, dtype=torch.float32).reshape(5, 3).to(torch.bfloat16)
+    tensors = {
+        bf16_name: bf16,
+        a_log_name: a_log,
+        norm_name: norm,
+        lm_head_name: lm_head,
+        "model.visual.test": torch.ones(2, dtype=torch.bfloat16),
+        "mtp.test": torch.ones(2, dtype=torch.bfloat16),
+    }
+    devices = np.asarray(jax.devices())
+    mesh = Mesh(devices.reshape(1, -1), ("data", "tp"))
+    for mode in ("indexed", "single_shard"):
+        model_dir = TMP / f"loader_{mode}"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        shard_path = model_dir / "model.safetensors"
+        save_file(tensors, str(shard_path))
+        index_path = model_dir / "model.safetensors.index.json"
+        if mode == "indexed":
+            index_path.write_text(json.dumps({
+                "metadata": {"total_size": shard_path.stat().st_size},
+                "weight_map": {name: shard_path.name for name in tensors},
+            }), encoding="utf8")
+        else:
+            assert not index_path.exists()
+        loaded, _ = LOADER.stream_load(
+            str(model_dir), str(index_path), mesh, verbose=False,
+            kv_heads=2, tp=devices.size)
+        jax.block_until_ready(list(loaded.values()))
+        assert set(loaded) == {bf16_name, a_log_name, norm_name, lm_head_name}
+        assert loaded[bf16_name].dtype == jnp.bfloat16
+        assert loaded[bf16_name].shape == tuple(bf16.shape)
+        assert (np.asarray(loaded[bf16_name]).view(np.uint16).tobytes()
+                == bf16.view(torch.uint16).numpy().tobytes())
+        assert loaded[lm_head_name].dtype == jnp.bfloat16
+        assert loaded[lm_head_name].shape == (3, 5)
+        assert loaded[lm_head_name].sharding == NamedSharding(
+            mesh, PartitionSpec(None, "tp"))
+        assert (np.asarray(loaded[lm_head_name]).view(np.uint16).tobytes()
+                == lm_head.T.contiguous().view(torch.uint16).numpy().tobytes())
+        for name, expected in ((a_log_name, a_log), (norm_name, norm)):
+            assert loaded[name].dtype == jnp.float32
+            assert loaded[name].shape == tuple(expected.shape)
+            assert np.asarray(loaded[name]).tobytes() == expected.numpy().tobytes()
+    log("LOADER_MIXED_BF16_FP32_AND_SINGLE_SHARD_OK")
+
+
+def check_tp8_sharding(spec, tie):
+    label = "tied" if tie else "untied"
+    spec = dict(spec)
+    spec["VOCAB"] += 8
+    flat = build_flat_weights(spec, 8, 2, tie=tie)
+    if not tie:
+        flat["lm_head"] = flat["lm_head"].T
+    weights = TMP / f"weights_tp8_{label}.npz"
     np.savez(weights, **flat)
     env_spec = dict(spec)
-    env_spec["cfg"] = tiny_config_dict(spec, 8, 2, tie=True)
-    output = TMP / "tp8_tied_report.json"
+    env_spec["cfg"] = tiny_config_dict(spec, 8, 2, tie=tie)
+    output = TMP / f"tp8_{label}_report.json"
     env = dict(os.environ)
     env["JAX_PLATFORMS"] = "cpu"
     env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "")
@@ -360,12 +441,13 @@ def check_tp8_tied_sharding(spec):
     if completed.returncode != 0:
         print(completed.stdout)
         print(completed.stderr)
-        raise RuntimeError(f"TP=8 tied sharding runner failed rc={completed.returncode}")
+        raise RuntimeError(f"TP=8 {label} sharding runner failed rc={completed.returncode}")
     report = json.loads(output.read_text(encoding="utf8"))
     assert report["devices"] == 8
+    assert report["tied"] is tie
     assert report["embed_shards"] == report["lm_head_shards"] == 8
     assert report["kv_shards"] == 8
-    log(f"TP8_TIED_SHARDING_OK embed={report['embed_shape']} "
+    log(f"TP8_{label.upper()}_SHARDING_OK embed={report['embed_shape']} "
         f"lm_head={report['lm_head_shape']} kv_replicated_shards={report['kv_shards']} "
         f"cache_fp32={report['cache_consistency']['fp32']:.3e} "
         f"cache_bf16={report['cache_consistency']['bf16']:.3e}")
@@ -383,15 +465,26 @@ def main():
     p4 = ensure_config("Qwen/Qwen3.5-4B",
                        "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
                        "config_4b.json")
+    p08 = ensure_config("Qwen/Qwen3.5-0.8B",
+                        "2fc06364715b967f1860aea9cf38778875588b17",
+                        "config_08b.json")
+    p2 = ensure_config("Qwen/Qwen3.5-2B",
+                       "15852e8c16360a2fea060d615a32b45270f8a8fc",
+                       "config_2b.json")
     c27 = load_text_config(p27, model_id="Qwen/Qwen3.8-27B")
     c9 = load_text_config(p9, model_id="Qwen/Qwen3.5-9B")
     c4 = load_text_config(p4, model_id="Qwen/Qwen3.5-4B")
+    c08 = load_text_config(p08, model_id="Qwen/Qwen3.5-0.8B")
+    c2 = load_text_config(p2, model_id="Qwen/Qwen3.5-2B")
     assert (c27.num_hidden_layers, c27.num_full_layers, c27.num_linear_layers) == (64, 16, 48)
     assert (c9.num_hidden_layers, c9.num_full_layers, c9.num_linear_layers) == (32, 8, 24)
     assert (c4.num_hidden_layers, c4.num_full_layers, c4.num_linear_layers) == (32, 8, 24)
     assert c27.layer_types[3] == c9.layer_types[3] == c4.layer_types[3] == "full_attention"
+    assert c08.expected_text_tensor_count() == 320
+    assert c2.expected_text_tensor_count() == 320
+    assert c4.expected_text_tensor_count() == 426
+    assert c9.expected_text_tensor_count() == 427
     assert c27.expected_text_tensor_count() == 851
-    assert c9.expected_text_tensor_count() == c4.expected_text_tensor_count() == 427
     assert (c27.hidden_size, c9.hidden_size, c4.hidden_size) == (5120, 4096, 2560)
     assert (c27.intermediate_size, c9.intermediate_size, c4.intermediate_size) == (17408, 12288, 9216)
     assert (c27.num_attention_heads, c9.num_attention_heads, c4.num_attention_heads) == (24, 16, 16)
@@ -407,8 +500,8 @@ def main():
     assert not plan27["needs_head_padding"] and not plan9["needs_head_padding"] and not plan4["needs_head_padding"]
     plan4_tp1 = c4.tp_sharding_plan(1)
     assert not plan4_tp1["needs_kv_replication"] and not plan4_tp1["needs_head_padding"]
-    log("PARSE_OK 27B(64=48+16,851) 9B(32=24+8,427) 4B(32=24+8,427,tied) "
-        "kv_replication=tp8, head_padding=none")
+    log("PARSE_OK 0.8B(320,tied) 2B(320,tied) 4B(426,tied) "
+        "9B(427,untied) 27B(851,untied) kv_replication=tp8, head_padding=none")
 
     # ---- 2. transformers AutoConfig compatibility ----
     import transformers
@@ -509,7 +602,9 @@ def main():
     except RuntimeError as e:
         log(f"PACK_UNTIED_FAIL_CLOSED_OK {str(e)[:60]}")
 
-    check_tp8_tied_sharding(spec9)
+    check_loader_dtypes_and_single_shard()
+    check_tp8_sharding(spec9, tie=False)
+    check_tp8_sharding(spec9, tie=True)
 
     log("ALL_V1_1_CPU_TESTS_PASSED")
     return 0

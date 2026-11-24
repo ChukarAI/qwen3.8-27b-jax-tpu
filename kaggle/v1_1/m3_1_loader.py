@@ -1,7 +1,8 @@
 """M3.1 streaming safetensors loader — peak host RAM bounded by ONE shard (~3 GB).
 
 This loader processes ONE safetensors shard at a time and converts each tensor
-directly to a JAX bf16 array sharded across the available TPU devices. We never
+directly to a JAX array that preserves its BF16 or FP32 dtype, sharded across
+the available TPU devices. We never
 materialise a full state-dict in host RAM. This avoids the v4 failure mode where
 `sglang-jax` Engine() tries to deserialise all 55.6 GB into a single host dict
 before sharding.
@@ -10,7 +11,8 @@ Sharding rule (TP=8, v5e-8):
   * Norms / A_log / dt_bias / small (HID,) and (DV,) tensors   -> REPLICATED
   * conv1d.weight (C,1,4)                                       -> REPLICATED (C small)
   * Row-parallel Linear weights (out, in)                       -> axis 0 split (output dim)
-  * Embedding (V, HID) and lm_head (HID, V)                     -> axis 0 split (vocab dim)
+  * Embedding (V, HID)                                           -> axis 0 split (vocab dim)
+  * lm_head (HID, V)                                             -> axis 1 split (vocab dim)
 
 Each weight is sharded by `jax.device_put(..., NamedSharding(mesh, P(...)))`,
 which streams it directly to the TPU HBM in one shot — the CPU-side array is
@@ -102,11 +104,13 @@ def _sharding_for(name: str, hf_shape: tuple, mesh: Mesh,
     * Other Linear weights (out, in) with out >= tp            -> axis 0 split
       (output-dim sharded; consumer does W.T so the split stays on the output
       side of the matmul)
-    * Embedding (V, HID) and lm_head (V, HID)                  -> axis 0 split
+    * Embedding (V, HID)                                         -> axis 0 split
+    * lm_head (HID, V), already transposed by the loader         -> axis 1 split
   """
-  if name.endswith(EMBED_LIKE_SUFFIX) or name == LM_HEAD_NAME:
-    # HF: (V, HID); vocab split = axis 0.
+  if name.endswith(EMBED_LIKE_SUFFIX):
     return NamedSharding(mesh, PartitionSpec("tp", None))
+  if name == LM_HEAD_NAME:
+    return NamedSharding(mesh, PartitionSpec(None, "tp"))
   is_kv_proj = name.endswith("self_attn.k_proj.weight") or name.endswith(
       "self_attn.v_proj.weight")
   if is_kv_proj and kv_heads is not None and tp is not None and kv_heads % tp != 0:
@@ -133,29 +137,45 @@ def stream_load(
     kv_heads: int = None,
     tp: int = None,
 ):
-  """Stream-load all non-visual, non-MTP (text-path) tensors (851 for 27B,
-  427 for 9B). Returns the flat dict of {tensor_name: jax.Array}.
+  """Stream-load all non-visual, non-MTP (text-path) tensors.
+
+  Uses the safetensors index when present, otherwise falls back to an
+  unindexed ``model.safetensors`` single-shard checkpoint. BF16 values retain
+  their exact bit pattern; FP32 values remain FP32 with their original shape.
 
   Per-shard behaviour:
     1. open ONE safetensors file (mmap)
     2. iterate over keys in this shard, skip visual/mtp
     3. for each text tensor:
          a. read numpy (mmap — no host copy)
-         b. convert to bf16 numpy
+         b. preserve BF16 bits or FP32 values
          c. device_put with the sharding spec — this is the only copy that lives
-            briefly in host RAM (the bf16 numpy), then it streams to TPU
+            briefly in host RAM, then it streams to TPU
          d. immediately `del` the numpy
     4. close the safetensors file
     5. gc.collect()
   """
-  with open(index_path) as f:
-    idx = json.load(f)
-  weight_map = idx["weight_map"]
-  total_size = idx["metadata"]["total_size"]
-  if verbose:
-    print(f"[loader] index: {len(weight_map)} tensors, "
-          f"{total_size/1e9:.2f} GB total, {len(set(weight_map.values()))} shards",
-          flush=True)
+  if os.path.exists(index_path):
+    with open(index_path) as f:
+      idx = json.load(f)
+    weight_map = idx["weight_map"]
+    total_size = idx["metadata"]["total_size"]
+    if verbose:
+      print(f"[loader] index: {len(weight_map)} tensors, "
+            f"{total_size/1e9:.2f} GB total, "
+            f"{len(set(weight_map.values()))} shards", flush=True)
+  else:
+    shard = "model.safetensors"
+    shard_path = os.path.join(shards_dir, shard)
+    if not os.path.isfile(shard_path):
+      raise FileNotFoundError(
+          f"neither index {index_path} nor single-shard {shard_path} exists")
+    with safe_open(shard_path, framework="pt", device="cpu") as f:
+      weight_map = {name: shard for name in f.keys()}
+    total_size = os.path.getsize(shard_path)
+    if verbose:
+      print(f"[loader] single-shard fallback: {len(weight_map)} tensors, "
+            f"{total_size/1e9:.2f} GB total", flush=True)
 
   # Filter to text-only
   text_names = sorted(
@@ -199,34 +219,27 @@ def stream_load(
         if name not in file_keys:
           raise RuntimeError(f"{name} not in {shard}")
         t = f.get_tensor(name)              # torch tensor on CPU, mmap'd
-        # Robust bf16 -> numpy path that works on Linux (Kaggle) and Windows:
-        # view bf16 raw bits as uint16 (same byte width), then numpy
-        if t.dtype == torch_bfloat16():
+        source_dtype = t.dtype
+        if source_dtype == torch_bfloat16():
           np_arr = t.view(torch.uint16).numpy()
-        else:
-          # for fp32/norms/A_log fall back to plain cast
+        elif source_dtype == torch.float32:
           np_arr = t.detach().cpu().numpy()
+        else:
+          raise TypeError(
+              f"unsupported tensor dtype {source_dtype} for {name}")
         del t
-        # Build sharding spec from HF shape (the loader operates on the HF layout;
-        # the consumer's transpose can be a no-op sharded op, or we transpose here
-        # while the data is on CPU — we transpose here to free CPU memory sooner).
+        # Build sharding spec from the consumer layout. lm_head is transposed
+        # here; all other Linear weights remain in HF (out, in) layout.
         if _needs_transpose_for_consumer(name, np_arr.shape):
           np_arr = np.ascontiguousarray(np_arr.T)
         spec = _sharding_for(name, np_arr.shape, mesh, kv_heads=kv_heads, tp=tp)
-        # jax_arr construction: pass the bf16-reinterpreted buffer.
-        # We use device_put with the sharding spec — this streams to TPU HBM.
-        # We tell jax the logical dtype is bfloat16.
-        try:
-          jax_arr = jax.device_put(jnp.asarray(np_arr).view(jnp.uint16).view(jnp.bfloat16),
-                                   spec)
-        except Exception as e:
-          # Fallback: try plain bf16 cast if the view path fails (shouldn't)
-          print(f"[loader]   WARN sharding {name} {np_arr.shape} -> {type(e).__name__} {e}",
-                flush=True)
-          jax_arr = jax.device_put(jnp.asarray(np_arr, dtype=jnp.bfloat16),
-                                   spec)
+        if source_dtype == torch_bfloat16():
+          host_array = jnp.asarray(np_arr).view(jnp.uint16).view(jnp.bfloat16)
+        else:
+          host_array = jnp.asarray(np_arr, dtype=jnp.float32)
+        jax_arr = jax.device_put(host_array, spec)
         loaded[name] = jax_arr
-        del np_arr
+        del host_array, np_arr
         if verbose and (ti % progress_every == 0 or ti == n_tensors):
           cur_rss = host_rss_gb()
           peak_rss = max(peak_rss, cur_rss)

@@ -84,8 +84,9 @@ class QwenTextConfig:
                      if t == "full_attention")
 
     def expected_text_tensor_count(self) -> int:
-        """Layer tensors (14 GDN / 11 full) + embed + final norm + lm_head."""
-        return 14 * self.num_linear_layers + 11 * self.num_full_layers + 3
+        """Stored layer tensors plus embed/final norm and optional lm_head."""
+        top_level = 2 if self.tie_word_embeddings else 3
+        return 14 * self.num_linear_layers + 11 * self.num_full_layers + top_level
 
     def tp_sharding_plan(self, tp: int = 8) -> dict:
         def div(name: str, value: int) -> dict:
