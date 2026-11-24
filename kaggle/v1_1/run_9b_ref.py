@@ -1,13 +1,13 @@
-"""FP32 layer-streamed PyTorch reference for Qwen3.5-9B (v1.1).
+"""FP32 layer-streamed PyTorch reference for Qwen3.5/3.8 Dense (v1.1).
 
 Runs the official HF Qwen3_5 modules in strict FP32 (TF32 off, highest matmul
 precision) while loading ONE decoder layer at a time from the safetensors
 shards, so it fits a single Kaggle T4 (16 GB) or CPU container (~32 GB) without
-materializing the full ~36 GB FP32 weights.
+materializing the full weights.
 
 Outputs (fsynced):
-  * ref_9b_logits.npz  — last-position FP32 logits for the 512/1024 sequences
-  * ref_9b_report.json — input IDs (exact), top-10 logits, 6-prompt greedy
+  * ref_<prefix>_logits.npz  — last-position FP32 logits for the configured sequences
+  * ref_<prefix>_report.json — input IDs (exact), top-10 logits, 6-prompt greedy
                          outputs + per-step top-1/top-2 margins, timing, RSS/VRAM
 
 Heavy imports are lazy so this module can be imported on CPU for contract tests.
@@ -23,9 +23,10 @@ from pathlib import Path
 
 import numpy as np
 
-MODEL_ID = "Qwen/Qwen3.5-9B"
-REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
-SEQ_LENGTHS = (512, 1024)
+DEFAULT_MODEL_ID = "Qwen/Qwen3.5-9B"
+DEFAULT_REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+DEFAULT_SEQ_LENGTHS = (512, 1024)
+DEFAULT_PREFIX = "ref_9b"
 LAYER_PREFIX = "model.language_model.layers."
 
 
@@ -100,8 +101,26 @@ def load_prompt_cases(path):
     return cases
 
 
-def build_sequences(tokenizer, cases):
-    """Deterministic ids for 512/1024 sequences and the 6 generation prompts."""
+def parse_seq_lengths(value):
+    lengths = tuple(int(part) for part in value.split(","))
+    if (not lengths or any(length <= 0 for length in lengths)
+            or len(set(lengths)) != len(lengths)):
+        raise ValueError("sequence lengths must be unique positive integers")
+    return lengths
+
+
+def reference_text_config(config_dict):
+    text = dict(config_dict.get("text_config", config_dict))
+    if "tie_word_embeddings" in config_dict:
+        text["tie_word_embeddings"] = bool(config_dict["tie_word_embeddings"])
+    return text
+
+
+def build_sequences(tokenizer, cases, seq_lengths=DEFAULT_SEQ_LENGTHS):
+    """Deterministic ids for configured sequences and six generation prompts."""
+    seq_lengths = tuple(seq_lengths)
+    if not seq_lengths or any(length <= 0 for length in seq_lengths):
+        raise ValueError("sequence lengths must be positive")
     per_case = []
     for case in cases:
         text = case.get("rendered_prompt") or case["prompt"]
@@ -115,7 +134,7 @@ def build_sequences(tokenizer, cases):
         base.append(sep_id)
     base = np.asarray(base, np.int32)
     sequences = {}
-    for length in SEQ_LENGTHS:
+    for length in seq_lengths:
         reps = (length + base.size - 1) // base.size
         ids = np.tile(base, reps)[:length].astype(np.int32)
         sequences[str(length)] = ids.tolist()
@@ -164,11 +183,14 @@ class Streamed9BRef:
     def _load_toplevel(self):
         from safetensors import safe_open
         torch = self.torch
+        tie_embeddings = getattr(self.config, "tie_word_embeddings", False)
         pairs = {
             "model.language_model.embed_tokens.weight": self.embed.weight,
             "model.language_model.norm.weight": self.final_norm.weight,
-            "lm_head.weight": self.lm_head.weight,
         }
+        if not tie_embeddings:
+            pairs["lm_head.weight"] = self.lm_head.weight
+
         by_shard = {}
         for k, p in pairs.items():
             by_shard.setdefault(self.weight_map[k], []).append((k, p))
@@ -182,12 +204,20 @@ class Streamed9BRef:
                         p.copy_(t)  # bf16 -> fp32
                         del t
         gc.collect()
-        d = float((self.lm_head.weight.float()
-                   - self.embed.weight.float()).abs().max())
-        assert d > 0, "lm_head identical to embed_tokens (unexpected tie)"
-        if self.verbose:
-            print(f"[ref9b] toplevel loaded (|lm_head-embed| {d:.3f}), "
-                  f"RSS {rss_gb():.1f} GB", flush=True)
+
+        if not tie_embeddings:
+            d = float((self.lm_head.weight.float()
+                       - self.embed.weight.float()).abs().max())
+            assert d > 0, "lm_head identical to embed_tokens (unexpected tie)"
+            if self.verbose:
+                print(f"[ref] toplevel loaded (|lm_head-embed| {d:.3f}), "
+                      f"RSS {rss_gb():.1f} GB", flush=True)
+        else:
+            # Tie lm_head to embed_tokens
+            self.lm_head.weight = self.embed.weight
+            if self.verbose:
+                print(f"[ref] toplevel loaded (tied embeddings), "
+                      f"RSS {rss_gb():.1f} GB", flush=True)
 
     def _module_for(self, i):
         from transformers.models.qwen3_5.modeling_qwen3_5 import (
@@ -262,7 +292,7 @@ class Streamed9BRef:
                 module = self._module_for(i)
                 n = self._load_layer(i, module)
                 if self.verbose and (i % 8 == 0 or i == self.config.num_hidden_layers - 1):
-                    print(f"[ref9b] layer {i:2d} "
+                    print(f"[ref] layer {i:2d} "
                           f"{'FULL' if self.config.layer_types[i] == 'full_attention' else 'GDN '}"
                           f" loaded {n} tensors, RSS {rss_gb():.1f} GB", flush=True)
                 mask = full_mask if self.config.layer_types[i] == "full_attention" else rec_mask
@@ -290,16 +320,27 @@ def topk(ids_values, k):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model-id", default=MODEL_ID)
-    parser.add_argument("--revision", default=REVISION)
+    parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
+    parser.add_argument("--revision", default=DEFAULT_REVISION)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output-prefix", default=DEFAULT_PREFIX)
+    parser.add_argument("--seq-lengths", type=str, default=",".join(map(str, DEFAULT_SEQ_LENGTHS)))
     parser.add_argument("--text-cases", type=Path,
                         default=Path(__file__).resolve().parent.parent
                         / "latest" / "text_acceptance.json")
     parser.add_argument("--max-new-tokens", type=int, default=24)
     parser.add_argument("--device", default="auto",
                         choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--local-dir", type=str, default="/tmp/weights")
     args = parser.parse_args(argv)
+
+    try:
+        seq_lengths = parse_seq_lengths(args.seq_lengths)
+    except ValueError as error:
+        parser.error(str(error))
+    if not args.output_prefix or Path(args.output_prefix).name != args.output_prefix:
+        parser.error("--output-prefix must be a filename stem")
+    output_prefix = args.output_prefix
 
     import torch
     import transformers
@@ -321,19 +362,20 @@ def main(argv=None):
     started = time.monotonic()
 
     dest = snapshot_download(
-        args.model_id, revision=args.revision, local_dir="/tmp/9b_weights",
+        args.model_id, revision=args.revision, local_dir=args.local_dir,
         allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
     index = Path(dest) / "model.safetensors.index.json"
     cfg_raw = json.loads((Path(dest) / "config.json").read_text(encoding="utf8"))
-    text_cfg = cfg_raw.get("text_config", cfg_raw)
+    text_cfg = reference_text_config(cfg_raw)
     tokenizer = AutoTokenizer.from_pretrained(dest)
     cases = load_prompt_cases(args.text_cases)
-    seq = build_sequences(tokenizer, cases)
+    seq = build_sequences(tokenizer, cases, seq_lengths)
 
     eos_ids = set()
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from qwen_config import resolve_eos_token_ids
+        cfg_raw = json.loads((Path(dest) / "config.json").read_text(encoding="utf8"))
         eos_ids = set(resolve_eos_token_ids(cfg_raw, None, tokenizer))
     except Exception:
         if tokenizer.eos_token_id is not None:
@@ -353,20 +395,18 @@ def main(argv=None):
                         "python": sys.version},
         "prompt_construction": {"separator_id": seq["separator_id"],
                                 "base_tokens": seq["base_tokens"],
-                                "lengths": list(SEQ_LENGTHS)},
+                                "lengths": list(seq_lengths)},
         "sequences": {
-            "512": {"input_ids": seq["sequences"]["512"],
-                    "sha256": sha256_ids(seq["sequences"]["512"])},
-            "1024": {"input_ids": seq["sequences"]["1024"],
-                     "sha256": sha256_ids(seq["sequences"]["1024"])},
-        },
+            str(length): {"input_ids": seq["sequences"][str(length)],
+                          "sha256": sha256_ids(seq["sequences"][str(length)])}
+            for length in seq_lengths},
         "generation_prompts": seq["generation"],
     }
-    fsync_write_json(out / "ref_9b_report.json", report)
+    fsync_write_json(out / f"{output_prefix}_report.json", report)
 
     logits = {}
     timing = {}
-    for length in SEQ_LENGTHS:
+    for length in seq_lengths:
         ids = np.asarray(seq["sequences"][str(length)], np.int32)[None, :]
         began = time.monotonic()
         vec = ref.last_logits(ids)
@@ -374,14 +414,14 @@ def main(argv=None):
         logits[f"logits_{length}"] = vec.astype(np.float32)
         ids10, vals10 = topk(vec, 10)
         report.setdefault("logits", {})[str(length)] = {
-            "file": "ref_9b_logits.npz", "key": f"logits_{length}",
+            "file": f"{output_prefix}_logits.npz", "key": f"logits_{length}",
             "top10_ids": ids10, "top10_values": vals10,
             "mrel_note": "last-position vector, float32",
         }
-        fsync_write_json(out / "ref_9b_report.json", report)
-        print(f"REF9B_PREFILL {length} {timing[f'prefill_{length}_s']:.1f}s", flush=True)
+        fsync_write_json(out / f"{output_prefix}_report.json", report)
+        print(f"REF_PREFILL {length} {timing[f'prefill_{length}_s']:.1f}s", flush=True)
 
-    fsync_write_npz(out / "ref_9b_logits.npz", **logits)
+    fsync_write_npz(out / f"{output_prefix}_logits.npz", **logits)
 
     gen_rows = []
     for gp in seq["generation"]:
@@ -403,7 +443,7 @@ def main(argv=None):
                "seconds": steps_s,
                "stopped_on_eos": bool(generated and generated[-1] in eos_ids)}
         gen_rows.append(row)
-        print(f"REF9B_GEN {gp['id']} tokens={len(generated)}", flush=True)
+        print(f"REF_GEN {gp['id']} tokens={len(generated)}", flush=True)
     report["generation"] = gen_rows
     report["timing"] = timing
     report["peak_host_rss_gb"] = peak_rss_gb()
@@ -411,8 +451,8 @@ def main(argv=None):
                               if device == "cuda" else None)
     report["elapsed_s"] = time.monotonic() - started
     report["status"] = "MEASUREMENTS_COMPLETE"
-    fsync_write_json(out / "ref_9b_report.json", report)
-    print("REF9B_DONE", flush=True)
+    fsync_write_json(out / f"{output_prefix}_report.json", report)
+    print("REF_DONE", flush=True)
 
 
 if __name__ == "__main__":
