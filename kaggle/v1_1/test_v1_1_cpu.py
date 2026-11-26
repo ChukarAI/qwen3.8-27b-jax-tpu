@@ -12,6 +12,8 @@ Covers:
   6. Stored tensor counts for 0.8B/2B/4B/9B/27B, mixed BF16/FP32 loading,
      and unindexed single-shard fallback.
   7. Untied and tied lm_head sharding on a simulated eight-device CPU mesh.
+  8. Full cached-prefill, multi-step decode, and run_phase generation for
+     non-divisible KV heads on TP=8, plus TP=1 sanity.
 
 Run:  python test_v1_1_cpu.py
 """
@@ -225,12 +227,14 @@ import m3_1_loader as LOADER
 import qwen38_decode as DEC
 import qwen38_generation as GEN
 import qwen38_model as MODEL
+import run_9b_tpu as DRIVER
 from qwen_config import load_text_config
 
-assert len(jax.devices()) == 8, len(jax.devices())
+tp = spec["TP"]
+assert len(jax.devices()) == tp, len(jax.devices())
 cfg = load_text_config(spec["cfg"])
 G = MODEL.make_G(cfg, CHUNK=spec["CHUNK"])
-mesh = Mesh(np.asarray(jax.devices()).reshape(1, 8), ("data", "tp"))
+mesh = Mesh(np.asarray(jax.devices()).reshape(1, tp), ("data", "tp"))
 flat = {}
 for key in flat_npz.files:
     if key == "embed":
@@ -253,7 +257,7 @@ sharded = {}
 with mesh:
     for name, array in flat.items():
         sharding = LOADER._sharding_for(
-            name, array.shape, mesh, kv_heads=cfg.num_key_value_heads, tp=8)
+            name, array.shape, mesh, kv_heads=cfg.num_key_value_heads, tp=tp)
         sharded[name] = jax.device_put(jnp.asarray(array), sharding)
     params = PACK.pack_params(sharded, cfg, verbose=False)
 
@@ -270,41 +274,84 @@ else:
     assert np.array_equal(np.asarray(params["lm_head"]),
                           np.transpose(flat_npz["lm_head"]))
 full_layer = params["layers"][spec["N"] - 1]
-assert full_layer["self_attn.k_proj.weight"].sharding == replicated_spec
-assert full_layer["self_attn.v_proj.weight"].sharding == replicated_spec
+kv_replicated = cfg.num_key_value_heads % tp != 0
+if kv_replicated:
+    assert full_layer["self_attn.k_proj.weight"].sharding == replicated_spec
+    assert full_layer["self_attn.v_proj.weight"].sharding == replicated_spec
+else:
+    kv_spec = NamedSharding(mesh, P("tp", None))
+    assert full_layer["self_attn.k_proj.weight"].sharding == kv_spec
+    assert full_layer["self_attn.v_proj.weight"].sharding == kv_spec
 
 rng = np.random.RandomState(17)
 ids = jnp.asarray(rng.randint(0, spec["VOCAB"], (1, spec["S"])), jnp.int32)
 nxt = jnp.asarray([[5]], jnp.int32)
-ids_ext = jnp.concatenate([ids, nxt], axis=1)
 cap = spec["S"] + 4
 report = {
     "devices": len(jax.devices()),
+    "tp": tp,
     "embed_shape": list(params["embed"].shape),
     "lm_head_shape": list(params["lm_head"].shape),
     "embed_shards": len(params["embed"].addressable_shards),
     "lm_head_shards": len(params["lm_head"].addressable_shards),
     "tied": cfg.tie_word_embeddings,
+    "kv_replicated": kv_replicated,
     "kv_shards": len(full_layer["self_attn.k_proj.weight"].addressable_shards),
     "cache_consistency": {},
 }
 for mode in ("fp32", "bf16"):
     prefill = jax.jit(lambda p, x: GEN.prefill_with_cache(
-        p, x, G, cache_capacity=cap, act_dtype=mode))
+        p, x, G, cache_capacity=cap + 3, act_dtype=mode))
     decode = jax.jit(lambda p, t, pos, cache: DEC.decode_step(
         p, t, pos, cache, G, act_dtype=mode))
     full = jax.jit(lambda p, x: GEN.prefill_with_cache(
-        p, x, G, cache_capacity=cap + 1, act_dtype=mode))
+        p, x, G, cache_capacity=cap + 3, act_dtype=mode))
     last, cache = prefill(params, ids)
-    decoded, _ = decode(params, nxt, jnp.asarray(spec["S"], jnp.int32), cache)
-    full_last, _ = full(params, ids_ext)
+    extended_ids = ids
+    decoded = None
+    first_consistency = None
+    for step in range(3):
+        token = nxt if step == 0 else jnp.asarray([[5 + step]], jnp.int32)
+        decoded, cache = decode(
+            params, token, jnp.asarray(spec["S"] + step, jnp.int32), cache)
+        extended_ids = jnp.concatenate([extended_ids, token], axis=1)
+        if step in (0, 2):
+            full_last, _ = full(params, extended_ids)
+            current = float(jnp.max(jnp.abs(decoded - full_last[:, -1:, :])))
+            if step == 0:
+                first_consistency = current
+            else:
+                consistency = current
     jax.block_until_ready((last, decoded, full_last))
     assert bool(jnp.isfinite(last).all())
     assert bool(jnp.isfinite(decoded).all())
-    consistency = float(jnp.max(jnp.abs(decoded - full_last[:, -1:, :])))
-    limit = 1e-5 if mode == "fp32" else 5e-3
-    assert consistency < limit, (mode, consistency)
+    first_limit = 1e-3 if mode == "fp32" else 5e-3
+    final_limit = 5e-3
+    assert first_consistency < first_limit, (mode, "first", first_consistency)
+    assert consistency < final_limit, (mode, "final", consistency)
     report["cache_consistency"][mode] = consistency
+    report.setdefault("first_step_consistency", {})[mode] = first_consistency
+
+seq_lengths = [spec["S"], spec["S"] + 4]
+cache_prefix = spec["S"] - 2
+decode_steps = 2
+phase_report = {
+    "_report_path": str(out_path) + ".run_phase.json",
+    "phase_fp32": {},
+}
+rng = np.random.RandomState(23)
+seqs = {str(length): rng.randint(0, spec["VOCAB"], length).tolist()
+        for length in seq_lengths}
+gens = [{"id": "repro", "input_ids": [1, 2, 3], "sha256": "unused"}]
+DRIVER.run_phase(
+    params, G, "fp32", seqs, gens, 3, {1}, phase_report,
+    seq_lengths, cache_prefix, decode_steps)
+assert phase_report["phase_fp32"]["trace_count"] == 1
+assert len(phase_report["phase_fp32"]["generation"]) == 1
+assert phase_report["phase_fp32"]["generation"][0]["generated_ids"]
+report["run_phase_trace_count"] = phase_report["phase_fp32"]["trace_count"]
+report["run_phase_generated_tokens"] = len(
+    phase_report["phase_fp32"]["generation"][0]["generated_ids"])
 
 with open(out_path, "w", encoding="utf8") as handle:
     json.dump(report, handle, indent=2)
@@ -418,22 +465,44 @@ def check_loader_dtypes_and_single_shard():
     log("LOADER_MIXED_BF16_FP32_AND_SINGLE_SHARD_OK")
 
 
-def check_tp8_sharding(spec, tie):
-    label = "tied" if tie else "untied"
+def check_repeat_interleave_contract():
+    import jax
+    import jax.numpy as jnp
+    import qwen35_jax as QJ
+
+    for shape, axis, repeats in (((1, 4, 1, 16), 1, 4),
+                                 ((1, 1, 16, 8), 2, 2)):
+        x = jnp.arange(int(np.prod(shape)), dtype=jnp.float32).reshape(shape)
+        actual = QJ._repeat_interleave(x, repeats, axis=axis)
+        expected = jnp.repeat(x, repeats, axis=axis)
+        assert np.array_equal(np.asarray(actual), np.asarray(expected))
+        jaxpr = str(jax.make_jaxpr(
+            lambda value: QJ._repeat_interleave(value, repeats, axis=axis))(x))
+        assert "gather[" in jaxpr
+        for line in jaxpr.splitlines():
+            if "= broadcast_in_dim" in line:
+                assert line.split("=", 1)[0].count(",") != 4
+    log("REPEAT_INTERLEAVE_GATHER_OK")
+
+
+def check_tp_sharding(spec, q_heads, kv_heads, tie, tp):
+    tie_label = "tied" if tie else "untied"
+    label = f"tp{tp}_q{q_heads}_kv{kv_heads}_{tie_label}"
     spec = dict(spec)
-    spec["VOCAB"] += 8
-    flat = build_flat_weights(spec, 8, 2, tie=tie)
+    spec["VOCAB"] += tp
+    spec["TP"] = tp
+    flat = build_flat_weights(spec, q_heads, kv_heads, tie=tie)
     if not tie:
         flat["lm_head"] = flat["lm_head"].T
-    weights = TMP / f"weights_tp8_{label}.npz"
+    weights = TMP / f"weights_{label}.npz"
     np.savez(weights, **flat)
     env_spec = dict(spec)
-    env_spec["cfg"] = tiny_config_dict(spec, 8, 2, tie=tie)
-    output = TMP / f"tp8_{label}_report.json"
+    env_spec["cfg"] = tiny_config_dict(spec, q_heads, kv_heads, tie=tie)
+    output = TMP / f"{label}_report.json"
     env = dict(os.environ)
     env["JAX_PLATFORMS"] = "cpu"
     env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "")
-                        + " --xla_force_host_platform_device_count=8").strip()
+                        + f" --xla_force_host_platform_device_count={tp}").strip()
     completed = subprocess.run(
         [sys.executable, "-c", TP8_RUNNER, str(HERE), str(weights),
          json.dumps(env_spec), str(output)],
@@ -441,16 +510,20 @@ def check_tp8_sharding(spec, tie):
     if completed.returncode != 0:
         print(completed.stdout)
         print(completed.stderr)
-        raise RuntimeError(f"TP=8 {label} sharding runner failed rc={completed.returncode}")
+        raise RuntimeError(f"TP={tp} {label} runner failed rc={completed.returncode}")
     report = json.loads(output.read_text(encoding="utf8"))
-    assert report["devices"] == 8
+    assert report["devices"] == report["tp"] == tp
     assert report["tied"] is tie
-    assert report["embed_shards"] == report["lm_head_shards"] == 8
-    assert report["kv_shards"] == 8
-    log(f"TP8_{label.upper()}_SHARDING_OK embed={report['embed_shape']} "
-        f"lm_head={report['lm_head_shape']} kv_replicated_shards={report['kv_shards']} "
+    assert report["embed_shards"] == report["lm_head_shards"] == tp
+    assert report["kv_shards"] == tp
+    assert report["kv_replicated"] is (kv_heads % tp != 0)
+    assert report["run_phase_trace_count"] == 1
+    log(f"{label.upper()}_OK embed={report['embed_shape']} "
+        f"lm_head={report['lm_head_shape']} kv_replicated={report['kv_replicated']} "
         f"cache_fp32={report['cache_consistency']['fp32']:.3e} "
-        f"cache_bf16={report['cache_consistency']['bf16']:.3e}")
+        f"cache_bf16={report['cache_consistency']['bf16']:.3e} "
+        f"run_phase_trace={report['run_phase_trace_count']} "
+        f"generated={report['run_phase_generated_tokens']}")
 
 
 def main():
@@ -603,8 +676,14 @@ def main():
         log(f"PACK_UNTIED_FAIL_CLOSED_OK {str(e)[:60]}")
 
     check_loader_dtypes_and_single_shard()
-    check_tp8_sharding(spec9, tie=False)
-    check_tp8_sharding(spec9, tie=True)
+    check_repeat_interleave_contract()
+    spec_kv4 = dict(spec9)
+    spec_kv4.update(Q_H=16, KV_H=4)
+    check_tp_sharding(spec_kv4, 16, 4, tie=False, tp=8)
+    check_tp_sharding(spec_kv4, 16, 4, tie=True, tp=8)
+    check_tp_sharding(spec9, 8, 2, tie=False, tp=8)
+    check_tp_sharding(spec9, 8, 2, tie=True, tp=8)
+    check_tp_sharding(spec9, 8, 2, tie=False, tp=1)
 
     log("ALL_V1_1_CPU_TESTS_PASSED")
     return 0

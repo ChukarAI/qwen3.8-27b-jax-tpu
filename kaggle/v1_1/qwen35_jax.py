@@ -209,6 +209,14 @@ def _mlp(x, W, G):
   return (_silu(g) * u) @ W["mlp.down_proj.weight"].T
 
 
+def _repeat_interleave(x, repeats, axis):
+  # jnp.repeat lowers to a rank-5 broadcast that can become indivisible on TP=8.
+  if repeats == 1:
+    return x
+  indices = jnp.arange(x.shape[axis] * repeats, dtype=jnp.int32) // repeats
+  return jnp.take(x, indices, axis=axis)
+
+
 def _partial_rope(x, pos, G):
   """x: (B,H,S,D) head-first. Partial RoPE on first G['RD'] dims, half-rotation."""
   theta = G["THETA"]
@@ -245,8 +253,8 @@ def jax_gdn_layer(hs, W, G):
   # (opmath: fp32 from bf16, cast back). Emulate the intermediate bf16 rounding exactly.
   conv = jax.nn.silu(conv_f32.astype(hs.dtype).astype(jnp.float32)).astype(hs.dtype).transpose(0, 2, 1)  # (B,S,C) bf16
   q, k, v = jnp.split(conv, [G["KEY_DIM"], 2 * G["KEY_DIM"]], axis=-1)
-  q = jnp.repeat(q.reshape(B, S, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
-  k = jnp.repeat(k.reshape(B, S, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
+  q = _repeat_interleave(q.reshape(B, S, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
+  k = _repeat_interleave(k.reshape(B, S, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
   v = v.reshape(B, S, G["H_V"], G["DV"])
   g = -jnp.exp(W["linear_attn.A_log"].astype(jnp.float32)) * jax.nn.softplus(
       a.astype(jnp.float32) + W["linear_attn.dt_bias"].astype(jnp.float32))
@@ -285,8 +293,8 @@ def jax_full_layer(hs, W, G, pos):
   # Match HF eager dtype pipeline: bf16 GEMM (fp32 accum, bf16 out) * scale (exact
   # power of two, no rounding), + bf16 mask, softmax in fp32, cast bf16, bf16 GEMM @ V.
   scale = (jnp.float32(HD) ** -0.5).astype(hs.dtype)
-  kkv = jnp.repeat(kk_h, rep, axis=1)          # KV -> Q head axis
-  vvp = jnp.repeat(vv_h, rep, axis=1)
+  kkv = _repeat_interleave(kk_h, rep, axis=1)          # KV -> Q head axis
+  vvp = _repeat_interleave(vv_h, rep, axis=1)
   logits = jnp.matmul(qt_h, kkv.swapaxes(-1, -2)) * scale   # bf16
   mask = (jnp.triu(jnp.ones((S, S), hs.dtype), k=1) * jnp.asarray(-1e9, dtype=hs.dtype))
   # softmax in fp32 (matches HF eager: bf16 logits -> fp32 softmax -> bf16)
@@ -324,8 +332,8 @@ def jax_gdn_decode(hs1, W, G, core_state, conv_state):
   conv = jax.nn.silu(conv_f32.astype(hs1.dtype).astype(jnp.float32)).astype(hs1.dtype).transpose(0, 2, 1)  # (B,1,C) bf16
   new_conv_state = buf[:, :, -K:].astype(conv_state.dtype)            # (B,C,4) raw tokens
   q, k, v = jnp.split(conv, [G["KEY_DIM"], 2 * G["KEY_DIM"]], axis=-1)
-  q = jnp.repeat(q.reshape(B, 1, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
-  k = jnp.repeat(k.reshape(B, 1, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
+  q = _repeat_interleave(q.reshape(B, 1, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
+  k = _repeat_interleave(k.reshape(B, 1, G["H_K"], G["DK"]), G["REPEAT"], axis=2)
   v = v.reshape(B, 1, G["H_V"], G["DV"])
   g = -jnp.exp(W["linear_attn.A_log"].astype(jnp.float32)) * jax.nn.softplus(
       a.astype(jnp.float32) + W["linear_attn.dt_bias"].astype(jnp.float32))

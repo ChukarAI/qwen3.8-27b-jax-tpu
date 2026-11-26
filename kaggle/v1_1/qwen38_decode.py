@@ -13,6 +13,7 @@ and activations to bf16.
 """
 import jax
 import jax.numpy as jnp
+from jax.sharding import NamedSharding
 
 import qwen35_jax as QJ
 import qwen38_model as MODEL
@@ -47,6 +48,13 @@ def _gdn_decode_step(hs, Wl, G, cache_i):
                  "conv": new_conv}
 
 
+def _match_cache_sharding(x, like):
+    sharding = jax.typeof(like).sharding
+    if isinstance(sharding, NamedSharding) and len(sharding.mesh.shape) > 0:
+        return jax.lax.with_sharding_constraint(x, sharding)
+    return x
+
+
 def _full_decode_step(hs, Wl, Gs, kv, pos):
     B, HID, Q_H, KV_H, HD = Gs["B"], Gs["HID"], Gs["Q_H"], Gs["KV_H"], Gs["HD"]
     residual = hs
@@ -74,8 +82,10 @@ def _full_decode_step(hs, Wl, Gs, kv, pos):
     S_kv = K.shape[2]
     scale = jnp.float32(HD) ** -0.5
     qt_h = qt.transpose(0, 2, 1, 3)
-    kkv = jnp.repeat(K.astype(jnp.float32), Q_H // KV_H, axis=1)
-    vvp = jnp.repeat(V, Q_H // KV_H, axis=1)
+    kkv = _match_cache_sharding(
+        QJ._repeat_interleave(K.astype(jnp.float32), Q_H // KV_H, axis=1), K)
+    vvp = _match_cache_sharding(
+        QJ._repeat_interleave(V, Q_H // KV_H, axis=1), V)
     logits = jnp.matmul(qt_h.astype(jnp.float32), kkv.swapaxes(-1, -2)) * scale
     if static_cache:
         valid = jnp.arange(S_kv) < valid_length

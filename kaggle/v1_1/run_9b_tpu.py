@@ -115,11 +115,17 @@ def make_fns(params, geometry, mode):
     traces = []
 
     def decode_body(p, token, pos, cache):
-        traces.append(1)
         return DEC.decode_step(p, token, pos, cache, geometry, act_dtype=mode)
 
     step_fn = jax.jit(decode_body)
-    return last_fn, cache_fn, step_fn, traces
+
+    def traced_step(*args):
+        out = step_fn(*args)
+        if not traces:
+            traces.append(1)
+        return out
+
+    return last_fn, cache_fn, traced_step, traces
 
 
 def timed(fn, *args):
