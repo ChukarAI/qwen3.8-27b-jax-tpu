@@ -12,6 +12,7 @@ from ``qwen_config.QwenTextConfig``; no model-specific constants live here.
 """
 import jax
 import jax.numpy as jnp
+from contextlib import nullcontext
 
 import qwen35_jax as QJ
 from qwen_config import QwenTextConfig
@@ -51,17 +52,20 @@ def layer_is_full(i, G):
 def prefill_hidden(params, input_ids, G, act_dtype="fp32"):
     """Embedding -> all layers -> final RMSNorm. Returns (B,S,HID) hidden."""
     adt = act_dtype_of(act_dtype)
-    B, S = input_ids.shape
-    Gs = dict(G)
-    Gs["B"], Gs["S"] = B, S
-    hs = params["embed"][input_ids].astype(adt)
-    for i in range(G["N_LAYERS"]):
-        Wl = params["layers"][i]
-        if layer_is_full(i, G):
-            hs = QJ.jax_full_layer(hs, Wl, Gs, jnp.arange(S))[0]
-        else:
-            hs = QJ.jax_gdn_layer(hs, Wl, Gs)[0]
-    return QJ._rms1w(hs, params["final_norm"], G["EPS"])
+    context = (jax.default_matmul_precision("highest")
+               if adt == jnp.float32 else nullcontext())
+    with context:
+        B, S = input_ids.shape
+        Gs = dict(G)
+        Gs["B"], Gs["S"] = B, S
+        hs = params["embed"][input_ids].astype(adt)
+        for i in range(G["N_LAYERS"]):
+            Wl = params["layers"][i]
+            if layer_is_full(i, G):
+                hs = QJ.jax_full_layer(hs, Wl, Gs, jnp.arange(S))[0]
+            else:
+                hs = QJ.jax_gdn_layer(hs, Wl, Gs)[0]
+        return QJ._rms1w(hs, params["final_norm"], G["EPS"])
 
 
 def prefill_logits(params, input_ids, G, act_dtype="fp32"):

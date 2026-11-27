@@ -298,6 +298,7 @@ report = {
     "kv_replicated": kv_replicated,
     "kv_shards": len(full_layer["self_attn.k_proj.weight"].addressable_shards),
     "cache_consistency": {},
+    "cache_mrel": {},
 }
 for mode in ("fp32", "bf16"):
     prefill = jax.jit(lambda p, x: GEN.prefill_with_cache(
@@ -310,6 +311,7 @@ for mode in ("fp32", "bf16"):
     extended_ids = ids
     decoded = None
     first_consistency = None
+    first_mrel = None
     for step in range(3):
         token = nxt if step == 0 else jnp.asarray([[5 + step]], jnp.int32)
         decoded, cache = decode(
@@ -317,20 +319,31 @@ for mode in ("fp32", "bf16"):
         extended_ids = jnp.concatenate([extended_ids, token], axis=1)
         if step in (0, 2):
             full_last, _ = full(params, extended_ids)
-            current = float(jnp.max(jnp.abs(decoded - full_last[:, -1:, :])))
+            delta = np.abs(np.asarray(decoded, np.float64)
+                           - np.asarray(full_last[:, -1:, :], np.float64))
+            current = float(delta.max())
+            current_mrel = float(delta.sum()
+                                 / max(np.abs(np.asarray(
+                                     full_last[:, -1:, :], np.float64)).sum(), 1e-30))
             if step == 0:
                 first_consistency = current
+                first_mrel = current_mrel
             else:
                 consistency = current
+                mrel = current_mrel
     jax.block_until_ready((last, decoded, full_last))
     assert bool(jnp.isfinite(last).all())
     assert bool(jnp.isfinite(decoded).all())
-    first_limit = 1e-3 if mode == "fp32" else 5e-3
-    final_limit = 5e-3
-    assert first_consistency < first_limit, (mode, "first", first_consistency)
-    assert consistency < final_limit, (mode, "final", consistency)
+    first_limit = 1e-4 if mode == "fp32" else 5e-3
+    final_limit = 1e-4 if mode == "fp32" else 5e-3
+    assert first_mrel < first_limit, (mode, "first_mrel", first_mrel)
+    assert mrel < final_limit, (mode, "final_mrel", mrel)
+    assert first_consistency < 1e-3
+    assert consistency < 1e-3
     report["cache_consistency"][mode] = consistency
+    report["cache_mrel"][mode] = mrel
     report.setdefault("first_step_consistency", {})[mode] = first_consistency
+    report.setdefault("first_step_mrel", {})[mode] = first_mrel
 
 seq_lengths = [spec["S"], spec["S"] + 4]
 cache_prefix = spec["S"] - 2
@@ -357,6 +370,280 @@ with open(out_path, "w", encoding="utf8") as handle:
     json.dump(report, handle, indent=2)
 print("TP8_RUNNER_OK")
 '''
+
+
+def check_fp32_prefill_precision():
+    import jax
+    import jax.numpy as jnp
+    import qwen38_model as MODEL
+    from qwen_config import load_text_config
+
+    spec = tiny_spec()
+    flat = build_flat_weights(spec, 4, 2)
+    params = {"layers": {i: {} for i in range(spec["N"])}}
+    for key, value in flat.items():
+        if key.startswith("L"):
+            li, attr = key[1:].split(".", 1)
+            params["layers"][int(li)][attr] = jnp.asarray(value)
+        else:
+            params[key] = jnp.asarray(value)
+    cfg = load_text_config(tiny_config_dict(spec, 4, 2))
+    geometry = MODEL.make_G(cfg, CHUNK=spec["CHUNK"])
+    ids = jnp.asarray([[1, 2, 3, 4, 5, 6, 7, 8]], jnp.int32)
+    with jax.default_matmul_precision("bfloat16"):
+        jaxpr = jax.make_jaxpr(
+            lambda p, x: MODEL.prefill_hidden(
+                p, x, geometry, act_dtype="fp32"))(params, ids)
+    precisions = [eq.params.get("precision") for eq in jaxpr.jaxpr.eqns
+                  if eq.primitive.name == "dot_general"]
+    assert precisions
+    assert all(all(item == jax.lax.Precision.HIGHEST for item in pair)
+               for pair in precisions)
+    log("FP32_PREFILL_HIGHEST_OK")
+
+
+E2E_RUNNER = r'''
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+
+HERE = Path(sys.argv[1])
+sys.path.insert(0, str(HERE))
+
+import m3_1_kaggle as PACK
+import m3_1_loader as LOADER
+import qwen38_model as MODEL
+import run_9b_tpu as DRIVER
+from qwen_config import load_text_config
+from run_9b_ref import DEFAULT_MODEL_ID, DEFAULT_REVISION
+
+spec = json.loads(sys.argv[3])
+out_root = Path(sys.argv[4])
+assert len(jax.devices()) == 8
+cfg = load_text_config(spec["cfg"])
+G = MODEL.make_G(cfg, CHUNK=spec["CHUNK"])
+mesh = Mesh(np.asarray(jax.devices()).reshape(1, 8), ("data", "tp"))
+flat_npz = np.load(sys.argv[2])
+flat = {}
+for key in flat_npz.files:
+    if key == "embed":
+        name = "model.language_model.embed_tokens.weight"
+    elif key == "final_norm":
+        name = "model.language_model.norm.weight"
+    elif key.startswith("L"):
+        li, attr = key[1:].split(".", 1)
+        name = f"model.language_model.layers.{li}.{attr}"
+    elif key == "lm_head":
+        name = "lm_head.weight"
+    else:
+        raise AssertionError(key)
+    array = flat_npz[key]
+    if LOADER._needs_transpose_for_consumer(name, array.shape):
+        array = np.ascontiguousarray(array.T)
+    flat[name] = array
+
+with jax.set_mesh(mesh):
+    sharded = {}
+    for name, array in flat.items():
+        sharding = LOADER._sharding_for(
+            name, array.shape, mesh, kv_heads=cfg.num_key_value_heads, tp=8)
+        sharded[name] = jax.device_put(jnp.asarray(array), sharding)
+    params = PACK.pack_params(sharded, cfg, verbose=False)
+
+    ref_dir = out_root / "ref"
+    tpu_dir = out_root / "tpu"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    tpu_dir.mkdir(parents=True, exist_ok=True)
+    seq_lengths = [spec["S"], spec["S"] + 4]
+    cache_prefix = spec["S"] - 2
+    decode_steps = 2
+    max_new = 3
+    eos_ids = {1}
+    rng = np.random.RandomState(31)
+    seqs = {str(length): rng.randint(0, spec["VOCAB"], length).tolist()
+            for length in seq_lengths}
+    prompt_ids = [[1], [2, 3], [4, 5, 6], [7, 8], [9, 10], [11, 12, 13]]
+    prompt_names = ["p0", "p1", "p2", "p3", "p4", "p5"]
+    gens = [{"id": name, "input_ids": ids,
+             "sha256": DRIVER.sha256_ids(ids)}
+            for name, ids in zip(prompt_names, prompt_ids)]
+    sequences = {key: {"input_ids": ids, "sha256": DRIVER.sha256_ids(ids)}
+                 for key, ids in seqs.items()}
+
+    ref_prefill = jax.jit(lambda p, x: MODEL.prefill_logits(
+        p, x, G, act_dtype="fp32"))
+    ref_logits = {}
+    for length in seq_lengths:
+        ids = jnp.asarray(np.asarray(seqs[str(length)], np.int32)[None, :])
+        vec = np.asarray(ref_prefill(params, ids)[0, -1], np.float32)
+        ref_logits[f"logits_{length}"] = vec
+
+    ref_generation = []
+    for item in gens:
+        ids = list(item["input_ids"])
+        generated = []
+        for _ in range(max_new):
+            vec = np.asarray(ref_prefill(
+                params, jnp.asarray(np.asarray(ids, np.int32)[None, :]))[0, -1])
+            token = int(np.argmax(vec))
+            generated.append(token)
+            ids.append(token)
+            if token in eos_ids:
+                break
+        ref_generation.append({"id": item["id"], "generated_ids": generated})
+
+    ref_report = {
+        "status": "MEASUREMENTS_COMPLETE",
+        "model_id": DEFAULT_MODEL_ID,
+        "revision": DEFAULT_REVISION,
+        "sequences": sequences,
+        "generation_prompts": gens,
+        "generation": ref_generation,
+    }
+    DRIVER.fsync_write_json(ref_dir / "ref_9b_report.json", ref_report)
+    DRIVER.fsync_write_npz(ref_dir / "ref_9b_logits.npz", **ref_logits)
+
+    tpu_report = {
+        "status": "STARTING",
+        "model_id": DEFAULT_MODEL_ID,
+        "revision": DEFAULT_REVISION,
+        "tp": 8,
+        "sequence_lengths": seq_lengths,
+        "cache_prefix": cache_prefix,
+        "decode_steps": decode_steps,
+        "sequences": sequences,
+        "generation_prompts": gens,
+        "_report_path": str(tpu_dir / "tpu_9b_report.json"),
+        "phase_fp32": {},
+        "phase_bf16": {},
+    }
+    tpu_logits = {}
+    for mode in ("fp32", "bf16"):
+        _, phase_logits = DRIVER.run_phase(
+            params, G, mode, seqs, gens, max_new, eos_ids, tpu_report,
+            seq_lengths, cache_prefix, decode_steps)
+        tpu_logits.update(phase_logits)
+        tpu_report[f"phase_{mode}"]["peak_hbm"] = []
+
+    tpu_report["phase_bf16"]["drift"] = {
+        str(length): DRIVER.metrics(tpu_logits[f"logits_{length}"],
+                                    tpu_logits[f"bf16_{length}"])
+        for length in seq_lengths}
+    fp32_tokens = [item["generated_ids"]
+                   for item in tpu_report["phase_fp32"]["generation"]]
+    bf16_tokens = [item["generated_ids"]
+                   for item in tpu_report["phase_bf16"]["generation"]]
+    tpu_report["phase_bf16"]["drift"]["token_match"] = (
+        f"{sum(a == b for a, b in zip(fp32_tokens, bf16_tokens))}/{len(fp32_tokens)}")
+    tpu_report["decode_trace_count"] = max(
+        tpu_report["phase_fp32"]["trace_count"],
+        tpu_report["phase_bf16"]["trace_count"])
+    tpu_report["status"] = "MEASUREMENTS_COMPLETE"
+    DRIVER.fsync_write_json(tpu_report["_report_path"], tpu_report)
+    DRIVER.fsync_write_npz(tpu_dir / "tpu_9b_logits.npz", **tpu_logits)
+
+    assert tpu_report["decode_trace_count"] == 1
+    assert tpu_report["phase_fp32"]["cache"]["metrics"]["mrel"] < 1e-4
+    assert [item["generated_ids"] for item in tpu_report["phase_fp32"]["generation"]] == [
+        item["generated_ids"] for item in ref_generation]
+    print("E2E_TWO_PHASE_RUNNER_OK")
+'''
+
+
+def check_e2e_two_phase_comparator():
+    spec = tiny_spec()
+    spec.update(Q_H=16, KV_H=4, H_K=16, H_V=32, DK=8, DV=8)
+    flat = build_flat_weights(spec, 16, 4, tie=False)
+    flat["lm_head"] = flat["lm_head"].T
+    weights = TMP / "weights_e2e_tp8.npz"
+    np.savez(weights, **flat)
+    env_spec = dict(spec)
+    env_spec["cfg"] = tiny_config_dict(spec, 16, 4, tie=False)
+    output = TMP / "e2e_tp8"
+    env = dict(os.environ)
+    env["JAX_PLATFORMS"] = "cpu"
+    env["XLA_FLAGS"] = (env.get("XLA_FLAGS", "")
+                        + " --xla_force_host_platform_device_count=8").strip()
+    completed = subprocess.run(
+        [sys.executable, "-c", E2E_RUNNER, str(HERE), str(weights),
+         json.dumps(env_spec), str(output)],
+        capture_output=True, text=True, encoding="utf8", env=env)
+    if completed.returncode != 0:
+        print(completed.stdout)
+        print(completed.stderr)
+        raise RuntimeError(f"E2E runner failed rc={completed.returncode}")
+    verdict_path = output / "verdict.json"
+    compared = subprocess.run(
+        [sys.executable, str(HERE / "compare_9b_parity.py"),
+         "--model-id", "Qwen/Qwen3.5-9B",
+         "--revision", "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+         "--seq-lengths", f"{spec['S']},{spec['S'] + 4}",
+         "--ref-report", str(output / "ref" / "ref_9b_report.json"),
+         "--ref-logits", str(output / "ref" / "ref_9b_logits.npz"),
+         "--tpu-report", str(output / "tpu" / "tpu_9b_report.json"),
+         "--tpu-logits", str(output / "tpu" / "tpu_9b_logits.npz"),
+         "--output", str(verdict_path)],
+        capture_output=True, text=True, encoding="utf8")
+    if compared.returncode != 0:
+        print(compared.stdout)
+        print(compared.stderr)
+        raise RuntimeError(f"E2E comparator failed rc={compared.returncode}")
+    verdict = json.loads(verdict_path.read_text(encoding="utf8"))
+    assert verdict["status"] == "PASS"
+    assert verdict["metrics"]["generation_match"] == "6/6"
+    assert verdict["metrics"]["cache"]["mrel"] < 1e-4
+    log(f"E2E_TP8_TWO_PHASE_COMPARATOR_PASS cache_mrel="
+        f"{verdict['metrics']['cache']['mrel']:.3e} generation=6/6")
+
+
+def check_generation_contract():
+    import jax.numpy as jnp
+    import qwen38_generation as GEN
+    import qwen38_model as MODEL
+    import run_9b_tpu as DRIVER
+    from qwen_config import load_text_config
+
+    spec = tiny_spec()
+    flat = build_flat_weights(spec, 4, 2)
+    params = {"layers": {i: {} for i in range(spec["N"])}}
+    for key, value in flat.items():
+        if key.startswith("L"):
+            li, attr = key[1:].split(".", 1)
+            params["layers"][int(li)][attr] = jnp.asarray(value)
+        else:
+            params[key] = jnp.asarray(value)
+    cfg = load_text_config(tiny_config_dict(spec, 4, 2))
+    geometry = MODEL.make_G(cfg, CHUNK=spec["CHUNK"])
+    ids = np.arange(spec["S"], dtype=np.int32) % spec["VOCAB"]
+    seqs = {str(spec["S"]): ids.tolist()}
+    gens = [{"id": "eos", "input_ids": [1, 2, 3], "sha256": "unused"}]
+    prompt = jnp.asarray([[1, 2, 3]], jnp.int32)
+    first = int(jnp.argmax(MODEL.prefill_logits(
+        params, prompt, geometry, act_dtype="fp32")[0, -1]))
+    report = {"_report_path": str(TMP / "generation_eos.json"),
+              "phase_fp32": {}}
+    DRIVER.run_phase(params, geometry, "fp32", seqs, gens, 3, {first},
+                     report, [spec["S"]], spec["S"] - 2, 2)
+    row = report["phase_fp32"]["generation"][0]
+    assert row["generated_ids"] == [first]
+    assert row["stopped_on_eos"] is True
+    report = {"_report_path": str(TMP / "generation_cap.json"),
+              "phase_fp32": {}}
+    DRIVER.run_phase(params, geometry, "fp32", seqs, gens, 2, set(),
+                     report, [spec["S"]], spec["S"] - 2, 2)
+    assert len(report["phase_fp32"]["generation"][0]["generated_ids"]) == 2
+    report = {"_report_path": str(TMP / "generation_zero.json"),
+              "phase_fp32": {}}
+    DRIVER.run_phase(params, geometry, "fp32", seqs, gens, 0, set(),
+                     report, [spec["S"]], spec["S"] - 2, 2)
+    assert report["phase_fp32"]["generation"][0]["generated_ids"] == []
+    log("GENERATION_FIRST_TOKEN_EOS_AND_CAP_OK")
 
 
 def check_reference_tied_and_sequences():
@@ -521,7 +808,9 @@ def check_tp_sharding(spec, q_heads, kv_heads, tie, tp):
     log(f"{label.upper()}_OK embed={report['embed_shape']} "
         f"lm_head={report['lm_head_shape']} kv_replicated={report['kv_replicated']} "
         f"cache_fp32={report['cache_consistency']['fp32']:.3e} "
+        f"cache_fp32_mrel={report['cache_mrel']['fp32']:.3e} "
         f"cache_bf16={report['cache_consistency']['bf16']:.3e} "
+        f"cache_bf16_mrel={report['cache_mrel']['bf16']:.3e} "
         f"run_phase_trace={report['run_phase_trace_count']} "
         f"generated={report['run_phase_generated_tokens']}")
 
@@ -677,13 +966,18 @@ def main():
 
     check_loader_dtypes_and_single_shard()
     check_repeat_interleave_contract()
-    spec_kv4 = dict(spec9)
+    check_fp32_prefill_precision()
+    check_generation_contract()
+    check_e2e_two_phase_comparator()
+    spec_mesh = dict(spec9)
+    spec_mesh.update(H_K=16, H_V=32, DK=8, DV=8)
+    spec_kv4 = dict(spec_mesh)
     spec_kv4.update(Q_H=16, KV_H=4)
     check_tp_sharding(spec_kv4, 16, 4, tie=False, tp=8)
     check_tp_sharding(spec_kv4, 16, 4, tie=True, tp=8)
-    check_tp_sharding(spec9, 8, 2, tie=False, tp=8)
-    check_tp_sharding(spec9, 8, 2, tie=True, tp=8)
-    check_tp_sharding(spec9, 8, 2, tie=False, tp=1)
+    check_tp_sharding(spec_mesh, 8, 2, tie=False, tp=8)
+    check_tp_sharding(spec_mesh, 8, 2, tie=True, tp=8)
+    check_tp_sharding(spec_mesh, 8, 2, tie=False, tp=1)
 
     log("ALL_V1_1_CPU_TESTS_PASSED")
     return 0

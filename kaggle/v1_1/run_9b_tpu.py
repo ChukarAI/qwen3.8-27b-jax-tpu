@@ -172,6 +172,8 @@ def run_phase(params, geometry, mode, seqs, gens, max_new, eos_ids,
     cache_final = np.asarray(step_logits[0, -1]).astype(np.float32)
     cache_key = "cache_final" if mode == "fp32" else "bf16_cache_final"
     logits[cache_key] = cache_final
+    reference_key = (f"logits_{first_length}" if mode == "fp32"
+                     else f"bf16_{first_length}")
     phase["cache"] = {
         "sequence_length": first_length,
         "cache_prefix": cache_prefix,
@@ -179,24 +181,26 @@ def run_phase(params, geometry, mode, seqs, gens, max_new, eos_ids,
         "prefill_seconds": prefill_seconds,
         "decode_seconds": decode_seconds,
         "trace_count": len(traces),
-        "metrics": metrics(cache_final, logits[f"logits_{first_length}"])}
+        "metrics": metrics(cache_final, logits[reference_key])}
 
     for item in gens:
         ids = list(item["input_ids"])
-        prefill_logits, cache = cache_fn(
-            params, jnp.asarray(np.asarray(ids, np.int32)[None, :]), cap)
-        jax.block_until_ready(prefill_logits)
-        token = jnp.argmax(prefill_logits[:, -1], axis=-1).astype(jnp.int32)[:, None]
         generated, step_seconds = [], []
-        for _ in range(max_new):
-            position = jnp.asarray(len(ids) + len(generated), jnp.int32)
-            out, seconds = timed(step_fn, params, token, position, cache)
-            prefill_logits, cache = out
-            step_seconds.append(seconds)
+        if max_new:
+            prefill_out, prompt_seconds = timed(
+                cache_fn, params,
+                jnp.asarray(np.asarray(ids, np.int32)[None, :]), cap)
+            prefill_logits, cache = prefill_out
             token = jnp.argmax(prefill_logits[:, -1], axis=-1).astype(jnp.int32)[:, None]
             generated.append(int(token[0, 0]))
-            if generated[-1] in eos_ids:
-                break
+            step_seconds.append(prompt_seconds)
+            while len(generated) < max_new and generated[-1] not in eos_ids:
+                position = jnp.asarray(len(ids) + len(generated) - 1, jnp.int32)
+                out, seconds = timed(step_fn, params, token, position, cache)
+                prefill_logits, cache = out
+                step_seconds.append(seconds)
+                token = jnp.argmax(prefill_logits[:, -1], axis=-1).astype(jnp.int32)[:, None]
+                generated.append(int(token[0, 0]))
         phase["generation"].append({
             "id": item["id"], "generated_ids": generated,
             "seconds": step_seconds,

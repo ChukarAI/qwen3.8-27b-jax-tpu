@@ -41,7 +41,7 @@ def prefill_layer_with_cache(hs, weights, G, layer_index, cache_capacity=None,
     if S < width:
         history = jnp.pad(history, ((0, 0), (0, 0), (width - S, 0)))
     out, state, _, _ = QJ.jax_gdn_layer(hs, weights, gs)
-    return out, {"recurrent": state.astype(history.dtype), "conv": history}
+    return out, {"recurrent": state, "conv": history}
 
 
 def prefill_with_cache(params, input_ids, G, cache_capacity=None,

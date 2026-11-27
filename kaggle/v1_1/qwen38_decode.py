@@ -1,8 +1,8 @@
 """Config-driven autoregressive decode step (v1.1).
 
 Carries per-layer state after a prefill:
-  * linear-attention layers: recurrent state (B, H_V, DK, DV) and raw conv
-    history (B, CONV_DIM, CONV_K). State dtype follows ``act_dtype``.
+  * linear-attention layers: recurrent state (B, H_V, DK, DV) fp32 and raw conv
+    history (B, CONV_DIM, CONV_K). Conv history follows ``act_dtype``.
   * full-attention layers: KV (B, KV_H, S, HD) grown each step (or a fixed
     capacity buffer with a scalar valid length). KV dtype follows the
     activation dtype.
@@ -33,7 +33,7 @@ def make_cache(G, act_dtype="fp32"):
             cache["kv"][i] = (None, None)
         else:
             cache["gdn"][i] = {
-                "recurrent": jnp.zeros((B, G["H_V"], G["DK"], G["DV"]), dt),
+                "recurrent": jnp.zeros((B, G["H_V"], G["DK"], G["DV"]), jnp.float32),
                 "conv": jnp.zeros((B, G["CONV_DIM"], G["CONV_K"]), dt),
             }
     return cache

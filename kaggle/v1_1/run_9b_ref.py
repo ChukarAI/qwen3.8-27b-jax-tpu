@@ -65,8 +65,9 @@ def fsync_write_npz(path, **arrays):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp.npz")
-    np.savez(tmp, **arrays)
-    with open(tmp, "rb") as f:
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrays)
+        f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
 
