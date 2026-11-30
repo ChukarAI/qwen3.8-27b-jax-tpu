@@ -289,9 +289,10 @@ def main(argv=None):
         fsync_write_json(report_path, report)
 
         devices = np.asarray(jax.devices())
-        if devices.size != args.tp:
+        if devices.size < args.tp:
             raise ValueError(f"requested tp={args.tp}, found {devices.size} devices")
-        mesh = Mesh(devices.reshape(1, args.tp), ("data", "tp"))
+        selected_devices = devices[:args.tp]
+        mesh = Mesh(selected_devices.reshape(1, args.tp), ("data", "tp"))
         load_started = time.monotonic()
         flat, peak_rss = LOADER.stream_load(
             dest, str(Path(dest) / "model.safetensors.index.json"), mesh,
