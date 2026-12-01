@@ -20,6 +20,7 @@ TMP = Path(tempfile.gettempdir()) / "v1_1_contracts"
 TMP.mkdir(parents=True, exist_ok=True)
 V = 16
 SCRIPTS = ["run_9b_ref.py", "run_9b_tpu.py", "compare_9b_parity.py"]
+WRAPPERS = ["run_tpu.py", "run_ref.py", "compare_parity.py"]
 
 
 def sha_ids(ids):
@@ -123,7 +124,7 @@ def run_comparator(root, model_id=DEFAULT_MODEL_ID, revision=DEFAULT_REVISION,
 def main():
     failures = []
 
-    for name in SCRIPTS:
+    for name in SCRIPTS + WRAPPERS:
         py_compile.compile(str(HERE / name), doraise=True)
         print(f"COMPILE_OK {name}")
 
@@ -135,6 +136,18 @@ def main():
         failures.append("import check failed: " + imported.stderr[-400:])
     else:
         print("IMPORT_OK all three drivers")
+
+    repo_root = HERE.parent.parent
+    for name in WRAPPERS:
+        wrapper = subprocess.run(
+            [sys.executable, "-B", str(HERE / name), "--help"],
+            cwd=str(repo_root), capture_output=True, text=True, encoding="utf8")
+        ok = wrapper.returncode == 0 and "usage:" in wrapper.stdout
+        print(f"WRAPPER_HELP {name} rc={wrapper.returncode} "
+              f"{'OK' if ok else 'FAILED'}")
+        if not ok:
+            failures.append(
+                f"wrapper help {name}: " + wrapper.stderr[-400:])
 
     cases = [("clean", None, 0), ("ids", "ids", 1), ("rev", "revision", 1),
              ("identity", "identity", 1), ("top1", "top1", 1),
