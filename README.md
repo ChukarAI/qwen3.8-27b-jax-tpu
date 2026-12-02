@@ -51,21 +51,25 @@ output is a parity artifact rather than maximum serving throughput.
   tied/untied head, and the 851-tensor text inventory match the engine; no
   hardware run is claimed for that checkpoint.
 
-| Model | Status | Pinned revision | Layers (GDN + full) | `lm_head` | Text tensors | BF16 payload | Supported TP |
+| Model | Status | Pinned revision | Layers (GDN + full) | `lm_head` | Text tensors | Stored text payload (BF16) | Supported TP |
 |---|---|---|---:|---|---:|---:|---|
 | `Qwen/Qwen3.8-27B` | TPU v5e-8 Parity Verified | `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` | 64 (48 + 16) | untied | 851 | 53.79 GB | TP=8 |
-| `Qwen/Qwen3.5-9B` | TPU v5e-8 Parity Verified | `c202236235762e1c871ad0ccb60c8ee5ba337b9a` | 32 (24 + 8) | untied | 427 | 18.86 GB | TP=8 |
-| `Qwen/Qwen3.5-4B` | TPU v5e-8 Parity Verified | `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a` | 32 (24 + 8) | tied | 426 | 10.29 GB | TP=8 |
-| `Qwen/Qwen3.5-2B` | TPU v5e-8 Parity Verified | `15852e8c16360a2fea060d615a32b45270f8a8fc` | 24 (18 + 6) | tied | 320 | 4.97 GB | TP=8 |
-| `Qwen/Qwen3.5-0.8B` | TPU v5e-8 Parity Verified | `2fc06364715b967f1860aea9cf38778875588b17` | 24 (18 + 6) | tied | 320 | 2.11 GB | TP=8; TP=1 pending |
+| `Qwen/Qwen3.5-9B` | TPU v5e-8 Parity Verified | `c202236235762e1c871ad0ccb60c8ee5ba337b9a` | 32 (24 + 8) | untied | 427 | not separately recorded | TP=8 |
+| `Qwen/Qwen3.5-4B` | TPU v5e-8 Parity Verified | `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a` | 32 (24 + 8) | tied | 426 | 8.41 GB | TP=8 |
+| `Qwen/Qwen3.5-2B` | TPU v5e-8 Parity Verified | `15852e8c16360a2fea060d615a32b45270f8a8fc` | 24 (18 + 6) | tied | 320 | 3.76 GB | TP=8 |
+| `Qwen/Qwen3.5-0.8B` | TPU v5e-8 Parity Verified | `2fc06364715b967f1860aea9cf38778875588b17` | 24 (18 + 6) | tied | 320 | 1.50 GB | TP=8, TP=1 |
 | `Qwen/Qwen3.6-27B` | Drop-in Config & Tensor-Layout Verified | `1cda14dd71a3f47115850eb790f416f165da1cb5` | 64 (48 + 16) | untied | 851 | 53.79 GB | TP=8 |
 | `Qwen/Qwen3.5-27B` | Drop-in Config & Tensor-Layout Verified | `81a287ca484a5e71148f5beb7f367bb5286d70f9` | 64 (48 + 16) | untied | 851 | 53.79 GB | TP=8 |
 
-The BF16 payload is the **text-path total across the mesh**, not the full
-multimodal checkpoint. The three 27B configs share the same 851-tensor text
-inventory and 53.79 GB text payload; their full checkpoints are larger because
-they also contain vision and MTP tensors. The 3.6-27B and 3.5-27B rows are
-config and tensor-layout verified, not independently hardware-measured.
+The **stored text payload** is the unique BF16 text-path tensor bytes, excluding
+vision and MTP tensors. It is not the same as **mesh HBM after load**, which
+sums `bytes_in_use` across the TP=8 chips and includes replicated tensors and
+runtime buffers; Table 2 reports both. The 9B stored payload was not recorded
+separately, so its 18.86 GB figure is mesh HBM after load. The three 27B configs
+share the same 851-tensor text inventory and 53.79 GB stored payload; their full
+checkpoints are larger because they also contain vision and MTP tensors. The
+3.6-27B and 3.5-27B rows are config and tensor-layout verified, not independently
+hardware-measured.
 
 ## Hardware validation and benchmarks
 
@@ -94,7 +98,8 @@ generations**.
 
 The 27B row is the v1.0 FP32-only baseline. Its 512/1024/cache metrics are from
 the frozen P0 run, and its 6/6 generation is the frozen v1.0 acceptance. The
-v1.1 reruns cover the 9B, 4B, 2B, and 0.8B checkpoints.
+v1.1 reruns cover the 9B, 4B, 2B, and 0.8B checkpoints; the 0.8B was run on
+both TP=8 and TP=1.
 
 **27B v1.0 FP32 baseline (512 / 1024):** load 22.209 s; host RSS peak 11.241 GB;
 peak HBM 12.932 GB; warm prefill 153 / 309 ms; steady decode 17.3-18.1 /
@@ -102,23 +107,27 @@ peak HBM 12.932 GB; warm prefill 153 / 309 ms; steady decode 17.3-18.1 /
 
 ### Table 2 - Production BF16 performance and memory footprint (TP=8)
 
-| Model | BF16 payload (per chip) | Load | Host RSS peak | BF16 prefill 512 / 1024 | BF16 warm decode | Peak HBM | BF16 generation |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `Qwen3.5-9B` | 18.86 GB (2.36 GB) | 26.75 s | 12.45 GB | 73.90 / 143.17 ms | 8.72 ms/token | 8.593 GB | 6/6 |
-| `Qwen3.5-4B` | 10.29 GB (1.29 GB) | 3.91 s | 12.07 GB | 64.81 / 125.45 ms | 8.85 ms/token | 5.086 GB | 6/6 |
-| `Qwen3.5-2B` | 4.97 GB (0.62 GB) | 2.92 s | 10.67 GB | 16.07 / 29.92 ms | 5.70 ms/token | 3.052 GB | 5/6 |
-| `Qwen3.5-0.8B` | 2.11 GB (0.27 / 0.26 GB) | 3.14 s | 8.57 GB | 13.13 / 23.42 ms | 5.76 ms/token | 1.526 GB | 5/6 |
+| Model | Stored text payload (BF16) | Mesh HBM after load (TP=8) | Load | Host RSS peak | BF16 prefill 512 / 1024 | BF16 warm decode | Peak HBM | BF16 generation |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Qwen3.5-9B` | not separately recorded | 18.86 GB (2.36 GB/chip) | 26.75 s | 12.45 GB | 73.90 / 143.17 ms | 8.72 ms/token | 8.593 GB | 6/6 |
+| `Qwen3.5-4B` | 8.41 GB | 10.29 GB (1.29 GB/chip) | 3.91 s | 12.07 GB | 64.81 / 125.45 ms | 8.85 ms/token | 5.086 GB | 6/6 |
+| `Qwen3.5-2B` | 3.76 GB | 4.97 GB (0.62 GB/chip) | 2.92 s | 10.67 GB | 16.07 / 29.92 ms | 5.70 ms/token | 3.052 GB | 5/6 |
+| `Qwen3.5-0.8B` | 1.50 GB | 2.11 GB (0.27 / 0.26 GB/chip) | 3.14 s | 8.57 GB | 13.13 / 23.42 ms | 5.76 ms/token | 1.526 GB | 5/6 |
+
+Mesh HBM after load is the sum of `load.hbm_after_load[*].bytes_in_use` across
+the eight TP=8 chips. It includes replicated tensors and runtime buffers and is
+not the unique stored text payload.
 
 **27B is intentionally absent from Table 2.** v1.0 shipped FP32-only for 27B;
 there is no production BF16 27B measurement to compare. The 27B FP32 baseline
 is reported above and must not be mixed into the BF16 memory table.
 
-BF16 greedy generation matches FP32 on 9B and 4B (6/6). The 2B and 0.8B
+BF16 greedy generation matches FP32 on 9B and 4B (6/6). The 2B and 0.8B TP=8
 diagnostic paths each shift one prompt (`fa_sentence`) at a near-tie:
 
-- **2B:** diverges at zero-indexed generated position 7 (the 8th decoded
+- **2B TP=8:** diverges at zero-indexed generated position 7 (the 8th decoded
   position) with an FP32 top-1/top-2 margin of **0.0558**.
-- **0.8B:** diverges at zero-indexed generated position 8 (the 9th decoded
+- **0.8B TP=8:** diverges at zero-indexed generated position 8 (the 9th decoded
   position) with an FP32 top-1/top-2 margin of **0.0369**.
 
 These are diagnostic near-tie shifts under BF16, not FP32 parity failures. All
@@ -132,15 +141,38 @@ small-footprint effect, not a general BF16 regression.
 
 ### 0.8B single-chip (TP=1) validation
 
-<!-- PENDING_08B_TP1 -->
+Verified on the single-chip `--tp 1` path with the same 512 / 1024 sequences and
+496 -> 512 warm decode. FP32 parity passes all gates; BF16 remains diagnostic.
 
-**Status: hardware run in flight.** This subsection is intentionally left
-without numbers. It will record measured load time, warm decode latency, peak
-HBM, and FP32 parity for the single-chip `--tp 1` path when the run completes.
+| Case | MRel | Cosine | Max abs | Top-1 | Top-5 |
+|---|---:|---:|---:|---|---|
+| 512 | 2.5196e-06 | 0.9999999999966951 | 8.2016e-05 | PASS | PASS |
+| 1024 | 1.4125e-05 | 0.9999999999039267 | 1.5765e-04 | PASS | PASS |
+| Cache 496+16 | 1.1249e-06 | 0.9999999999992407 | 3.8624e-05 | PASS | PASS |
 
-| Model | TP | Status | Load | Warm decode | Peak HBM | FP32 parity |
-|---|---:|---|---:|---:|---:|---|
-| `Qwen3.5-0.8B` | 1 | pending | - | - | - | - |
+- FP32 generation: **6/6**
+- Decode trace count: **1**
+- Load: **2.342 s**
+- Host RSS peak: **8.550 GB**
+- Chip 0 HBM after load: **2.015 GB**
+- Chip 0 peak HBM: **3.743 GB**
+- Chips 1-7: **27 KB each** (idle baseline)
+- Total elapsed: **673.574 s**
+
+| Phase | Warm prefill 512 / 1024 | Warm decode | Generation |
+|---|---:|---:|---:|
+| FP32 | 29.67 / 100.13 ms | 3.40 ms/token | 6/6 |
+| BF16 | 37.64 / 75.77 ms | **3.96 ms/token** | **5/6** |
+
+The TP=1 BF16 warm decode is **3.96 ms/token**, versus **5.76 ms/token** on
+TP=8 (1.46x lower latency). The BF16 `fa_sentence` prompt still shifts at
+zero-indexed generated position 8; the other five prompts match. The per-step
+top-1/top-2 margin is not stored in this artifact, so it is not claimed here.
+FP32 remains 6/6.
+
+The TP=1 run places all weights on chip 0; chips 1-7 remain at the 27 KB
+runtime baseline. The 2.015 GB after-load footprint includes runtime/allocator
+overhead beyond the 1.50 GB stored text payload.
 
 ## Installation and environment
 
@@ -254,8 +286,9 @@ is backed by a report or logits artifact, and failures are reported as-is.
   misses are rank-5/6 near-ties). v1.1 does not claim a 4K top-5 pass.
 - 27B production BF16 is not claimed; v1.0 is FP32-only. The 3.6-27B and
   3.5-27B rows are config/tensor-layout verified, not hardware-validated.
-- The 0.8B TP=1 hardware result is in flight; no single-chip numbers are
-  claimed yet.
+- The 0.8B TP=1 path is validated: FP32 6/6, BF16 5/6 with the same
+  `fa_sentence` near-tie shift, 3.96 ms/token warm decode, and chip 0-only
+  residency. The per-step BF16 margin for the TP=1 run is not recorded.
 - Vision and MTP tensors are excluded from the text path. Vision is `v1.2.0`;
   MoE is `v2.0.0`.
 
