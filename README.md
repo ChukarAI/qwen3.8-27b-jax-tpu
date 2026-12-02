@@ -1,10 +1,33 @@
-# Qwen3.5 / Qwen3.8 Dense Family - Pure JAX/TPU Inference
+# Qwen3.5 / Qwen3.8 Dense Family — Pure JAX/XLA TPU Engine
 
-**Chukar AI - v1.1.0**
+[![Release](https://img.shields.io/github/v/release/ChukarAI/qwen3.8-27b-jax-tpu)](https://github.com/ChukarAI/qwen3.8-27b-jax-tpu/releases/tag/v1.1.0)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
+[![Hardware](https://img.shields.io/badge/Hardware-TPU_v5e--8-4285F4)](#)
+[![HF Dataset](https://img.shields.io/badge/HF_Benchmarks-qwen--hybrid--jax--tpu--benchmarks-FFD21E)](https://huggingface.co/datasets/ChukarAI/qwen-hybrid-jax-tpu-benchmarks)
 
-A config-driven, text-only **JAX/XLA** implementation of the Qwen3.5/Qwen3.8
-dense hybrid family, targeting **Google Cloud TPU (v5e / v5p / v6e)** and
-hardware-validated end-to-end on **TPU v5e-8 (8 x 16 GB HBM)**.
+A minimal, inspectable **JAX/XLA** reference inference engine for the **Qwen3.5 / Qwen3.8** dense hybrid family (`0.8B`–`27B`), hardware-validated end-to-end on **Google Cloud TPU v5e-8** (`TP=8` and `TP=1`). Built for strict **FP32 numerical parity** against PyTorch, streaming weight loading without full host materialization, and layer-by-layer auditing of the hybrid Gated DeltaNet + Full-Attention architecture.
+
+> **Scope:** This is a verifiable reference engine (`BS=1`, greedy decoding), not a high-throughput serving stack. For production serving, continuous batching, or OpenAI-compatible endpoints on TPU, use **vLLM-TPU**, **JetStream**, or **MaxText**.
+
+### Quick Links
+
+- **Latest Release:** [GitHub Release `v1.1.0`](https://github.com/ChukarAI/qwen3.8-27b-jax-tpu/releases/tag/v1.1.0)
+- **Verified Benchmarks & Parity Artifacts (HF Dataset):** [`ChukarAI/qwen-hybrid-jax-tpu-benchmarks`](https://huggingface.co/datasets/ChukarAI/qwen-hybrid-jax-tpu-benchmarks)
+- **Legacy `27B` Reference Card (HF):** [`ChukarAI/Qwen3.8-27B-JAX-TPU`](https://huggingface.co/ChukarAI/Qwen3.8-27B-JAX-TPU) *(upstream weights are streamed directly from official Qwen repos)*
+
+### Current Status (`v1.1.0`)
+
+| Area | Status | Verified Details |
+|---|---|---|
+| **Dense Text Models** | ✅ Verified | Single config-driven engine across `27B`, `9B`, `4B`, `2B`, `0.8B` (`Qwen3.6-27B` / `Qwen3.5-27B` layout verified) |
+| **Tensor Parallelism** | ✅ Verified | `TP=8` across all 5 sizes; `TP=1` on `0.8B` (`3.96 ms/tok` BF16, `1.46×` vs `TP=8`) |
+| **FP32 Parity & Generation** | ✅ Passed | Strict FP32 parity (`decode_trace_count = 1`) and `6/6` exact greedy generation across all 5 sizes |
+| **BF16 Diagnostic Path** | ⚠️ Partial | `6/6` on `9B`/`4B`; `5/6` on `2B`/`0.8B` (documented single-token near-ties); `27B` BF16 not yet validated |
+| **4096-Token Gate (`27B`)** | ⚠️ Known Limit | `4094/4096` top-5 match on `27B` (fully documented in parity reports) |
+| **Serving / Batching** | — Out of Scope | `BS=1`, greedy decoding only; no sampling or continuous batching |
+| **Vision / MTP / MoE** | — Planned | Text-only weights loaded; multimodal (`visual.*`), MTP, and MoE reserved for future releases |
+
+## Architecture
 
 v1.1 replaces the original 27B-only constants with a single
 `QwenTextConfig` descriptor. One engine now covers **0.8B through 27B**:
@@ -21,14 +44,7 @@ hidden size 5120, FFN 17,408, vocabulary 248,320, and 64 rotary dimensions out
 of 256 head dimensions. Smaller variants use the same pattern with smaller
 widths and layer counts (see the compatibility matrix).
 
-This release documents verified behaviour honestly, including BF16 near-tie
-shifts on two small models and the known v1.0 4K top-5 limitation. No number
-below is inferred from model size.
-
 ## Why Pure JAX/XLA?
-
-This project is a **minimal, inspectable hybrid GDN + full-attention reference
-engine**, not a serving stack. The goals are:
 
 - keep the complete text architecture readable and auditable;
 - measure **strict FP32 parity** against the official PyTorch reference;
@@ -36,10 +52,6 @@ engine**, not a serving stack. The goals are:
   replicates rather than silently padding or dropping heads);
 - keep the whole result **publicly reproducible on TPU v5e-8** from pinned
   checkpoints and pinned engine code.
-
-It is explicitly **not** competing with continuous-batching serving stacks such
-as vLLM-TPU or JetStream. Batch size is 1, decoding is greedy, and the primary
-output is a parity artifact rather than maximum serving throughput.
 
 ## Dense family compatibility matrix (`v1.1.0`)
 
