@@ -276,7 +276,7 @@ remain the source of truth.
 - **Frozen v1.0 27B snapshot:** `kaggle/latest/`, with `SHA256SUMS` preserved
   at 24/24 OK.
 - **Benchmark artifacts:** reports, logits, manifests, and parity JSON are
-  planned for the unified Hugging Face Dataset
+  published in the unified Hugging Face Dataset
   [`ChukarAI/qwen-hybrid-jax-tpu-benchmarks`](https://huggingface.co/datasets/ChukarAI/qwen-hybrid-jax-tpu-benchmarks).
   No weightless "model" repositories are used.
 - **Weights:** stay in the official Qwen Hugging Face repositories at the
